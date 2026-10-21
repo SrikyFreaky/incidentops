@@ -41,6 +41,7 @@ function toIncident(row: DbIncident): Incident {
     severity: toApiSeverity(row.severity),
     status: toApiStatus(row.status),
     createdAt: row.createdAt.toISOString(),
+    resolvedAt: row.resolvedAt ? row.resolvedAt.toISOString() : null,
   }
 }
 
