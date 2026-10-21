@@ -68,3 +68,15 @@ export function requireTeamMembership(paramName = 'teamId') {
     next()
   }
 }
+
+// Must run after `requireTeamMembership()` — it reads the role that
+// middleware already looked up rather than querying again.
+export function requireRole(role: 'ADMIN' | 'MEMBER') {
+  return (req: Request, _res: Response, next: NextFunction) => {
+    if (req.membership?.role !== role) {
+      next(ApiError.forbidden(`This action requires the ${role} role.`))
+      return
+    }
+    next()
+  }
+}
