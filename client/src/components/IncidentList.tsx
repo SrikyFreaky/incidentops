@@ -7,9 +7,10 @@ interface IncidentListProps {
   incidents: Incident[]
   onStatusChange: (id: string, status: IncidentStatus) => void
   onRemove: (id: string) => void
+  onView: (id: string) => void
 }
 
-export function IncidentList({ incidents, onStatusChange, onRemove }: IncidentListProps) {
+export function IncidentList({ incidents, onStatusChange, onRemove, onView }: IncidentListProps) {
   if (incidents.length === 0) {
     return <p role="status">No incidents reported. Things are quiet.</p>
   }
@@ -38,6 +39,9 @@ export function IncidentList({ incidents, onStatusChange, onRemove }: IncidentLi
             })}
             <button type="button" onClick={() => onRemove(incident.id)}>
               Remove
+            </button>
+            <button type="button" onClick={() => onView(incident.id)}>
+              View timeline
             </button>
           </div>
         </li>

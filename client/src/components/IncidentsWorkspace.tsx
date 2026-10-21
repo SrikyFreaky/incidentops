@@ -1,3 +1,5 @@
+import { useState } from 'react'
+import { IncidentDetail } from './IncidentDetail'
 import { IncidentForm } from './IncidentForm'
 import { IncidentList } from './IncidentList'
 import {
@@ -17,6 +19,21 @@ export function IncidentsWorkspace({ teamId, onSwitchTeam }: IncidentsWorkspaceP
   const createIncident = useCreateIncident(teamId)
   const changeStatus = useChangeIncidentStatus(teamId)
   const removeIncident = useRemoveIncident(teamId)
+  const [viewingIncidentId, setViewingIncidentId] = useState<string | null>(null)
+
+  const viewingIncident = data?.items.find((incident) => incident.id === viewingIncidentId)
+
+  if (viewingIncident) {
+    return (
+      <main>
+        <IncidentDetail
+          teamId={teamId}
+          incident={viewingIncident}
+          onBack={() => setViewingIncidentId(null)}
+        />
+      </main>
+    )
+  }
 
   return (
     <main>
@@ -43,6 +60,7 @@ export function IncidentsWorkspace({ teamId, onSwitchTeam }: IncidentsWorkspaceP
             incidents={data.items}
             onStatusChange={(id, nextStatus) => changeStatus.mutate({ id, status: nextStatus })}
             onRemove={(id) => removeIncident.mutate(id)}
+            onView={(id) => setViewingIncidentId(id)}
           />
         )}
       </section>

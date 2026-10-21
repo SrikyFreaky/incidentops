@@ -35,3 +35,16 @@ Daily log of what got built. Updated as I go.
 - [x] End-to-end: sign in, create incident, see it persisted
 - [x] Seed data + smoke test
 - [x] First deploy
+
+## Day 8
+- [x] Append-only timeline events (read + post comment)
+- [x] Idempotency key on comment posting (replay vs. conflict)
+- [x] requireRole('ADMIN') — only an admin can delete an incident
+- [x] Incident detail view with timeline + comment form
+- [x] Tests: ordering, cross-team 404, non-member 403, empty comment 400,
+      actor-from-session, idempotency replay/conflict, admin-only delete
+
+## Day 9
+- [ ] Per-incident role claiming (commander/responder/observer)
+- [ ] Claim/release recorded on the timeline
+- [ ] Duplicate claim rejected; simultaneous claims — exactly one wins
