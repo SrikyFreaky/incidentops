@@ -36,6 +36,7 @@ export function useCreateIncident(teamId: string) {
         severity: input.severity,
         status: 'open',
         createdAt: new Date().toISOString(),
+        resolvedAt: null,
       }
       queryClient.setQueryData<ListIncidentsResult>(queryKey, (current) => ({
         items: [optimisticIncident, ...(current?.items ?? [])],
