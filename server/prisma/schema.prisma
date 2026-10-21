@@ -116,8 +116,18 @@ model IncidentEvent {
   actorId    String?
   createdAt  DateTime          @default(now())
 
+  // Client-supplied, only used for user-posted events (comments) — lets a
+  // retried request (e.g. a flaky network) be detected and replayed
+  // instead of creating a duplicate timeline entry. Null for system-
+  // generated events (CREATED/STATUS_CHANGED), which can't be retried by
+  // a client in the first place. Postgres treats multiple NULLs in a
+  // unique index as distinct, so this only actually constrains rows that
+  // provide a real key.
+  idempotencyKey String?
+
   incident Incident @relation(fields: [incidentId], references: [id], onDelete: Cascade)
   actor    User?    @relation("EventActor", fields: [actorId], references: [id], onDelete: SetNull)
 
+  @@unique([incidentId, idempotencyKey])
   @@map("incident_events")
 }
