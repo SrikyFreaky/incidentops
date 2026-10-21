@@ -40,6 +40,14 @@ async function createTeamAs(agent: ReturnType<typeof request.agent>, name = 'Pla
   return res.body.id as string
 }
 
+// No invite-by-email API exists yet (deliberately out of scope for Day 8)
+// — tests that need a second team member insert the membership row
+// directly, the same way a real invite feature would end up writing it.
+async function addMemberDirectly(teamId: string, email: string, role: 'ADMIN' | 'MEMBER' = 'MEMBER') {
+  const user = await prisma.user.findUniqueOrThrow({ where: { email } })
+  await prisma.teamMembership.create({ data: { teamId, userId: user.id, role } })
+}
+
 describe('auth', () => {
   it('signs up a new user and starts a session', async () => {
     const agent = request.agent(app)
@@ -314,5 +322,160 @@ describe('incidents (team-scoped)', () => {
 
     const getAfter = await agent.get(`/api/v1/teams/${teamId}/incidents/${created.body.id}`)
     expect(getAfter.status).toBe(404)
+  })
+
+  it('only lets a team ADMIN delete an incident, not a plain MEMBER', async () => {
+    const admin = request.agent(app)
+    await signUpAndLogIn(admin)
+    const teamId = await createTeamAs(admin)
+
+    const member = request.agent(app)
+    const memberEmail = await signUpAndLogIn(member)
+    await addMemberDirectly(teamId, memberEmail, 'MEMBER')
+
+    const created = await admin
+      .post(`/api/v1/teams/${teamId}/incidents`)
+      .send({ title: 'Needs admin to remove', description: '', severity: 'low' })
+
+    const memberAttempt = await member.delete(`/api/v1/teams/${teamId}/incidents/${created.body.id}`)
+    expect(memberAttempt.status).toBe(403)
+
+    const adminAttempt = await admin.delete(`/api/v1/teams/${teamId}/incidents/${created.body.id}`)
+    expect(adminAttempt.status).toBe(204)
+  })
+})
+
+describe('incident timeline events', () => {
+  it('returns events in chronological order, oldest first', async () => {
+    const agent = request.agent(app)
+    await signUpAndLogIn(agent)
+    const teamId = await createTeamAs(agent)
+
+    const created = await agent
+      .post(`/api/v1/teams/${teamId}/incidents`)
+      .send({ title: 'Ordering test', description: '', severity: 'low' })
+    const incidentId = created.body.id
+
+    await agent.post(`/api/v1/teams/${teamId}/incidents/${incidentId}/events`).send({ message: 'first comment' })
+    await agent.post(`/api/v1/teams/${teamId}/incidents/${incidentId}/events`).send({ message: 'second comment' })
+
+    const res = await agent.get(`/api/v1/teams/${teamId}/incidents/${incidentId}/events`)
+    expect(res.status).toBe(200)
+    // CREATED (from incident creation) then the two comments, in that order.
+    expect(res.body.items.map((e: { type: string; message: string }) => e.type)).toEqual([
+      'created',
+      'comment',
+      'comment',
+    ])
+    expect(res.body.items[1].message).toBe('first comment')
+    expect(res.body.items[2].message).toBe('second comment')
+  })
+
+  it('rejects a non-member with 403', async () => {
+    const owner = request.agent(app)
+    await signUpAndLogIn(owner)
+    const teamId = await createTeamAs(owner)
+    const created = await owner
+      .post(`/api/v1/teams/${teamId}/incidents`)
+      .send({ title: 'Members only', description: '', severity: 'low' })
+
+    const outsider = request.agent(app)
+    await signUpAndLogIn(outsider)
+
+    const res = await outsider.get(`/api/v1/teams/${teamId}/incidents/${created.body.id}/events`)
+    expect(res.status).toBe(403)
+  })
+
+  it('returns 404 for an incident in a different team, even for a real member elsewhere', async () => {
+    const owner = request.agent(app)
+    await signUpAndLogIn(owner)
+    const ownerTeamId = await createTeamAs(owner, 'Owner Team')
+    const created = await owner
+      .post(`/api/v1/teams/${ownerTeamId}/incidents`)
+      .send({ title: 'Owner-only incident', description: '', severity: 'low' })
+
+    const other = request.agent(app)
+    await signUpAndLogIn(other)
+    const otherTeamId = await createTeamAs(other, 'Other Team')
+
+    const res = await other.get(`/api/v1/teams/${otherTeamId}/incidents/${created.body.id}/events`)
+    expect(res.status).toBe(404)
+  })
+
+  it('rejects an empty comment with 400', async () => {
+    const agent = request.agent(app)
+    await signUpAndLogIn(agent)
+    const teamId = await createTeamAs(agent)
+    const created = await agent
+      .post(`/api/v1/teams/${teamId}/incidents`)
+      .send({ title: 'Empty comment test', description: '', severity: 'low' })
+
+    const res = await agent
+      .post(`/api/v1/teams/${teamId}/incidents/${created.body.id}/events`)
+      .send({ message: '' })
+
+    expect(res.status).toBe(400)
+  })
+
+  it('always attributes the comment to the signed-in user, ignoring any actorId in the body', async () => {
+    const agent = request.agent(app)
+    const email = await signUpAndLogIn(agent)
+    const realUserId = (await prisma.user.findUniqueOrThrow({ where: { email } })).id
+    const teamId = await createTeamAs(agent)
+    const created = await agent
+      .post(`/api/v1/teams/${teamId}/incidents`)
+      .send({ title: 'Spoofed actor test', description: '', severity: 'low' })
+
+    const res = await agent
+      .post(`/api/v1/teams/${teamId}/incidents/${created.body.id}/events`)
+      .send({ message: 'hello', actorId: '00000000-0000-0000-0000-000000000000' })
+
+    expect(res.status).toBe(201)
+    expect(res.body.actorId).toBe(realUserId)
+  })
+
+  it('replays the same event on a repeated idempotency key with the same payload', async () => {
+    const agent = request.agent(app)
+    await signUpAndLogIn(agent)
+    const teamId = await createTeamAs(agent)
+    const created = await agent
+      .post(`/api/v1/teams/${teamId}/incidents`)
+      .send({ title: 'Idempotency replay test', description: '', severity: 'low' })
+    const incidentId = created.body.id
+
+    const first = await agent
+      .post(`/api/v1/teams/${teamId}/incidents/${incidentId}/events`)
+      .send({ message: 'retry me', idempotencyKey: 'key-1' })
+    expect(first.status).toBe(201)
+
+    const retry = await agent
+      .post(`/api/v1/teams/${teamId}/incidents/${incidentId}/events`)
+      .send({ message: 'retry me', idempotencyKey: 'key-1' })
+    expect(retry.status).toBe(200)
+    expect(retry.body.id).toBe(first.body.id)
+
+    const events = await agent.get(`/api/v1/teams/${teamId}/incidents/${incidentId}/events`)
+    const comments = events.body.items.filter((e: { type: string }) => e.type === 'comment')
+    expect(comments).toHaveLength(1)
+  })
+
+  it('rejects a reused idempotency key with a different payload as 409', async () => {
+    const agent = request.agent(app)
+    await signUpAndLogIn(agent)
+    const teamId = await createTeamAs(agent)
+    const created = await agent
+      .post(`/api/v1/teams/${teamId}/incidents`)
+      .send({ title: 'Idempotency conflict test', description: '', severity: 'low' })
+    const incidentId = created.body.id
+
+    await agent
+      .post(`/api/v1/teams/${teamId}/incidents/${incidentId}/events`)
+      .send({ message: 'first message', idempotencyKey: 'key-2' })
+
+    const conflict = await agent
+      .post(`/api/v1/teams/${teamId}/incidents/${incidentId}/events`)
+      .send({ message: 'a different message', idempotencyKey: 'key-2' })
+
+    expect(conflict.status).toBe(409)
   })
 })
