@@ -1,7 +1,9 @@
 import { Router } from 'express'
+import * as eventsController from '../controllers/eventsController'
 import * as incidentsController from '../controllers/incidentsController'
-import { requireAuth, requireTeamMembership } from '../middleware/auth'
+import { requireAuth, requireRole, requireTeamMembership } from '../middleware/auth'
 import { validate } from '../middleware/validate'
+import { createCommentSchema } from '../schemas/event'
 import {
   changeStatusSchema,
   incidentIdParamsSchema,
@@ -46,5 +48,21 @@ incidentsRouter.patch(
 incidentsRouter.delete(
   '/:id',
   validate('params', incidentIdParamsSchema),
+  // Per the permission matrix: any member can create/read/comment, but
+  // only a team ADMIN can delete an incident outright.
+  requireRole('ADMIN'),
   incidentsController.remove,
+)
+
+incidentsRouter.get(
+  '/:id/events',
+  validate('params', incidentIdParamsSchema),
+  eventsController.list,
+)
+
+incidentsRouter.post(
+  '/:id/events',
+  validate('params', incidentIdParamsSchema),
+  validate('body', createCommentSchema),
+  eventsController.createComment,
 )
