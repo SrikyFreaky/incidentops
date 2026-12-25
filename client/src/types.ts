@@ -14,7 +14,7 @@ export interface Incident {
 
 export type NewIncidentInput = Pick<Incident, 'title' | 'description' | 'severity'>
 
-export type IncidentEventType = 'created' | 'status_changed' | 'comment'
+export type IncidentEventType = 'created' | 'status_changed' | 'comment' | 'role_claimed' | 'role_released'
 
 export interface IncidentEvent {
   id: string
@@ -22,4 +22,12 @@ export interface IncidentEvent {
   message: string
   actorId: string | null
   createdAt: string
+}
+
+export type IncidentRoleName = 'commander' | 'responder' | 'observer'
+
+export interface IncidentRoleClaim {
+  role: IncidentRoleName
+  userId: string
+  claimedAt: string
 }
