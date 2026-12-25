@@ -1,6 +1,7 @@
 import { Router } from 'express'
 import * as eventsController from '../controllers/eventsController'
 import * as incidentsController from '../controllers/incidentsController'
+import * as rolesController from '../controllers/rolesController'
 import { requireAuth, requireRole, requireTeamMembership } from '../middleware/auth'
 import { validate } from '../middleware/validate'
 import { createCommentSchema } from '../schemas/event'
@@ -11,6 +12,7 @@ import {
   newIncidentSchema,
   teamIncidentsParamsSchema,
 } from '../schemas/incident'
+import { roleClaimParamsSchema } from '../schemas/role'
 
 // Mounted at /api/v1/teams/:teamId/incidents — mergeParams lets this
 // router see the parent router's :teamId.
@@ -65,4 +67,22 @@ incidentsRouter.post(
   validate('params', incidentIdParamsSchema),
   validate('body', createCommentSchema),
   eventsController.createComment,
+)
+
+incidentsRouter.get(
+  '/:id/roles',
+  validate('params', incidentIdParamsSchema),
+  rolesController.list,
+)
+
+incidentsRouter.post(
+  '/:id/roles/:role/claim',
+  validate('params', roleClaimParamsSchema),
+  rolesController.claim,
+)
+
+incidentsRouter.post(
+  '/:id/roles/:role/release',
+  validate('params', roleClaimParamsSchema),
+  rolesController.release,
 )
