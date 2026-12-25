@@ -39,6 +39,19 @@ enum IncidentEventType {
   CREATED
   STATUS_CHANGED
   COMMENT
+  ROLE_CLAIMED
+  ROLE_RELEASED
+}
+
+// Per-incident roles (who's commanding/responding/observing *this*
+// incident) — deliberately separate from `MembershipRole` (team-level
+// ADMIN/MEMBER). A team admin and a plain member can equally claim any
+// of these; team role answers "can you touch this team's incidents at
+// all," this answers "what are you doing on this specific one."
+enum IncidentRoleName {
+  COMMANDER
+  RESPONDER
+  OBSERVER
 }
 
 model User {
@@ -51,6 +64,7 @@ model User {
   memberships      TeamMembership[]
   createdIncidents Incident[]       @relation("IncidentCreatedBy")
   events           IncidentEvent[]  @relation("EventActor")
+  roleClaims       IncidentRoleClaim[]
 
   @@map("users")
 }
@@ -101,9 +115,10 @@ model Incident {
   teamId      String
   createdById String
 
-  team      Team            @relation(fields: [teamId], references: [id], onDelete: Cascade)
-  createdBy User            @relation("IncidentCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
-  events    IncidentEvent[]
+  team       Team                @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  createdBy  User                @relation("IncidentCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  events     IncidentEvent[]
+  roleClaims IncidentRoleClaim[]
 
   @@map("incidents")
 }
@@ -130,4 +145,31 @@ model IncidentEvent {
 
   @@unique([incidentId, idempotencyKey])
   @@map("incident_events")
+}
+
+model IncidentRoleClaim {
+  id         String           @id @default(uuid())
+  incidentId String
+  role       IncidentRoleName
+  userId     String
+  claimedAt  DateTime         @default(now())
+  // Null while the claim is active. Released claims are kept, not
+  // deleted — they're part of the incident's history (who held this
+  // role, for how long), same append-only-history philosophy as
+  // IncidentEvent, just modeled as current/past state here instead of a
+  // pure log, since "who currently holds this role" needs to be a quick
+  // query, not a scan over history.
+  releasedAt DateTime?
+
+  incident Incident @relation(fields: [incidentId], references: [id], onDelete: Cascade)
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // The constraint that actually matters — "only one ACTIVE holder per
+  // (incident, role)" — is a partial unique index
+  // (`WHERE "releasedAt" IS NULL`), which Prisma's schema language can't
+  // express. Hand-added directly into the migration SQL, same pattern as
+  // the Day 5 CHECK constraint and the Day 8 idempotency key. Not
+  // declared here, so future `prisma migrate dev` diffs don't try to
+  // drop what they don't know about.
+  @@map("incident_role_claims")
 }
