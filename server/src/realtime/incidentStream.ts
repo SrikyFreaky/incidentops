@@ -29,6 +29,13 @@ export function unsubscribe(incidentId: string, res: Response): void {
 // source of truth (per the plan's own wording), and a duplicate or
 // out-of-order signal is harmless: it just causes one extra refetch of
 // current state, never a wrong state.
+// Test-only visibility into the registry — there's no other way to
+// observe "did disconnect actually clean this up" from outside the
+// module, short of reaching into its closed-over state.
+export function __getSubscriberCountForTests(incidentId: string): number {
+  return subscribers.get(incidentId)?.size ?? 0
+}
+
 export function broadcastIncidentUpdate(incidentId: string): void {
   const set = subscribers.get(incidentId)
   if (!set) return

@@ -1,0 +1,240 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import type { Server } from 'node:http'
+import { createApp } from '../app'
+import { prisma } from '../db'
+import { __getSubscriberCountForTests } from '../realtime/incidentStream'
+
+// Supertest buffers the whole response body, which doesn't work for a
+// long-lived SSE stream — these tests run the app on a real listening
+// socket and read it with plain `fetch`/`AbortController` instead.
+let server: Server
+let baseUrl: string
+
+beforeAll(async () => {
+  const app = createApp()
+  server = app.listen(0)
+  await new Promise<void>((resolve) => server.once('listening', resolve))
+  const address = server.address()
+  const port = typeof address === 'object' && address ? address.port : 0
+  baseUrl = `http://127.0.0.1:${port}`
+})
+
+afterAll(async () => {
+  await new Promise<void>((resolve, reject) => {
+    server.close((err) => (err ? reject(err) : resolve()))
+  })
+  await prisma.$disconnect()
+})
+
+async function resetDb() {
+  await prisma.incident.deleteMany()
+  await prisma.teamMembership.deleteMany()
+  await prisma.team.deleteMany()
+  await prisma.user.deleteMany()
+}
+
+beforeEach(resetDb)
+
+let userCounter = 0
+
+async function signUpAndGetCookie(): Promise<string> {
+  userCounter += 1
+  const email = `stream-user${userCounter}@example.com`
+  const res = await fetch(`${baseUrl}/api/v1/auth/signup`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      email,
+      password: 'correct horse battery staple',
+      displayName: `Stream User ${userCounter}`,
+    }),
+  })
+  const cookies = res.headers.getSetCookie
+    ? res.headers.getSetCookie()
+    : [res.headers.get('set-cookie') ?? '']
+  const cookie = cookies[0]?.split(';')[0]
+  if (!cookie) throw new Error('no set-cookie header on signup response')
+  return cookie
+}
+
+async function createTeam(cookie: string, name = 'Stream Team'): Promise<string> {
+  const res = await fetch(`${baseUrl}/api/v1/teams`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie },
+    body: JSON.stringify({ name }),
+  })
+  const body = await res.json()
+  return body.id
+}
+
+async function createIncident(
+  cookie: string,
+  teamId: string,
+  title = 'Stream test incident',
+): Promise<string> {
+  const res = await fetch(`${baseUrl}/api/v1/teams/${teamId}/incidents`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie },
+    body: JSON.stringify({ title, description: '', severity: 'low' }),
+  })
+  const body = await res.json()
+  return body.id
+}
+
+function postComment(cookie: string, teamId: string, incidentId: string, message: string) {
+  return fetch(`${baseUrl}/api/v1/teams/${teamId}/incidents/${incidentId}/events`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie },
+    body: JSON.stringify({ message }),
+  })
+}
+
+// A thin wrapper holding one reader for the lifetime of a single test —
+// `read()` can be called repeatedly (each call waits for *new* content
+// matching its own predicate), and `close()` releases the connection
+// once at the end, instead of each call tearing the stream down.
+function openStreamReader(body: ReadableStream<Uint8Array>) {
+  const reader = body.getReader()
+  const decoder = new TextDecoder()
+
+  async function read(predicate: (buffer: string) => boolean, timeoutMs: number): Promise<string> {
+    let buffer = ''
+    const deadline = Date.now() + timeoutMs
+
+    while (Date.now() < deadline) {
+      const remaining = deadline - Date.now()
+      const result = await Promise.race([
+        reader.read(),
+        new Promise<{ done: true; value: undefined }>((resolve) =>
+          setTimeout(() => resolve({ done: true, value: undefined }), remaining),
+        ),
+      ])
+      if (result.done) break
+      buffer += decoder.decode(result.value, { stream: true })
+      if (predicate(buffer)) break
+    }
+
+    return buffer
+  }
+
+  async function close() {
+    await reader.cancel().catch(() => {})
+  }
+
+  return { read, close }
+}
+
+describe('incident SSE stream', () => {
+  it('rejects a request with no session with 401', async () => {
+    const owner = await signUpAndGetCookie()
+    const teamId = await createTeam(owner)
+    const incidentId = await createIncident(owner, teamId)
+
+    const res = await fetch(`${baseUrl}/api/v1/teams/${teamId}/incidents/${incidentId}/stream`)
+    expect(res.status).toBe(401)
+  })
+
+  it('rejects a signed-in non-member with 403', async () => {
+    const owner = await signUpAndGetCookie()
+    const teamId = await createTeam(owner)
+    const incidentId = await createIncident(owner, teamId)
+
+    const outsider = await signUpAndGetCookie()
+    const res = await fetch(`${baseUrl}/api/v1/teams/${teamId}/incidents/${incidentId}/stream`, {
+      headers: { Cookie: outsider },
+    })
+    expect(res.status).toBe(403)
+  })
+
+  it('returns 404 for an incident in a different team', async () => {
+    const owner = await signUpAndGetCookie()
+    const ownerTeamId = await createTeam(owner, 'Owner Team')
+    const incidentId = await createIncident(owner, ownerTeamId)
+
+    const other = await signUpAndGetCookie()
+    const otherTeamId = await createTeam(other, 'Other Team')
+
+    const res = await fetch(`${baseUrl}/api/v1/teams/${otherTeamId}/incidents/${incidentId}/stream`, {
+      headers: { Cookie: other },
+    })
+    expect(res.status).toBe(404)
+  })
+
+  it('signals a subscriber when a comment is posted', async () => {
+    const owner = await signUpAndGetCookie()
+    const teamId = await createTeam(owner)
+    const incidentId = await createIncident(owner, teamId)
+
+    const streamRes = await fetch(`${baseUrl}/api/v1/teams/${teamId}/incidents/${incidentId}/stream`, {
+      headers: { Cookie: owner },
+    })
+    expect(streamRes.status).toBe(200)
+    expect(streamRes.headers.get('content-type')).toContain('text/event-stream')
+
+    const stream = openStreamReader(streamRes.body!)
+    try {
+      const initial = await stream.read((buf) => buf.includes('connected'), 3000)
+      expect(initial).toContain(': connected')
+
+      await postComment(owner, teamId, incidentId, 'triggering a signal')
+
+      const afterComment = await stream.read(
+        (buf) => buf.includes(`"incidentId":"${incidentId}"`),
+        3000,
+      )
+      expect(afterComment).toContain(`data: {"incidentId":"${incidentId}"}`)
+    } finally {
+      await stream.close()
+    }
+  })
+
+  it("never signals a subscriber about a different incident's change", async () => {
+    const owner = await signUpAndGetCookie()
+    const teamId = await createTeam(owner)
+    const watchedIncidentId = await createIncident(owner, teamId, 'Watched incident')
+    const otherIncidentId = await createIncident(owner, teamId, 'Unrelated incident')
+
+    const streamRes = await fetch(
+      `${baseUrl}/api/v1/teams/${teamId}/incidents/${watchedIncidentId}/stream`,
+      { headers: { Cookie: owner } },
+    )
+    const stream = openStreamReader(streamRes.body!)
+    try {
+      await stream.read((buf) => buf.includes('connected'), 3000)
+
+      await postComment(owner, teamId, otherIncidentId, 'should not be visible to the other stream')
+
+      const after = await stream.read((buf) => buf.includes('data:'), 1500)
+      expect(after).not.toContain('data:')
+    } finally {
+      await stream.close()
+    }
+  })
+
+  it('cleans up the subscriber registry when the client disconnects', async () => {
+    const owner = await signUpAndGetCookie()
+    const teamId = await createTeam(owner)
+    const incidentId = await createIncident(owner, teamId)
+
+    const controller = new AbortController()
+    const streamRes = await fetch(`${baseUrl}/api/v1/teams/${teamId}/incidents/${incidentId}/stream`, {
+      headers: { Cookie: owner },
+      signal: controller.signal,
+    })
+    const stream = openStreamReader(streamRes.body!)
+    await stream.read((buf) => buf.includes('connected'), 3000)
+
+    expect(__getSubscriberCountForTests(incidentId)).toBe(1)
+
+    controller.abort()
+
+    // `req.on('close')` fires asynchronously after the abort — poll
+    // briefly rather than assuming it's instantaneous.
+    const deadline = Date.now() + 2000
+    while (__getSubscriberCountForTests(incidentId) > 0 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+
+    expect(__getSubscriberCountForTests(incidentId)).toBe(0)
+  })
+})
