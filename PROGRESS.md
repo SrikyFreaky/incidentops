@@ -48,3 +48,12 @@ Daily log of what got built. Updated as I go.
 - [x] Per-incident role claiming (commander/responder/observer)
 - [x] Claim/release recorded on the timeline
 - [x] Duplicate claim rejected; simultaneous claims — exactly one wins
+
+## Day 10
+- [x] Stream new events to connected clients (SSE, per-incident)
+- [x] Live update in two browser windows — verified, not just assumed
+
+## Day 11
+- [x] Handle reconnects (verified: offline -> online catches up on missed changes)
+- [x] Duplicate/out-of-order delivery handled by construction (refetch-on-signal, not payload trust)
+- [x] Database stays the source of truth throughout
