@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { useCurrentUser } from '../hooks/useAuth'
 import { useClaimRole, useReleaseRole, useRoleClaimsList } from '../hooks/useRoles'
 import type { IncidentRoleClaim, IncidentRoleName } from '../types'
@@ -15,6 +16,13 @@ export function RoleClaims({ teamId, incidentId }: RoleClaimsProps) {
   const claimRole = useClaimRole(teamId, incidentId)
   const releaseRole = useReleaseRole(teamId, incidentId)
 
+  // Tracks only the one role currently being claimed/released, instead of
+  // disabling every row off the mutation hooks' own `isPending` (which is
+  // shared across all three roles since there's one claimRole/releaseRole
+  // instance for the whole list) — without this, clicking one role's
+  // button visibly disables and re-enables all three at once.
+  const [pendingRole, setPendingRole] = useState<IncidentRoleName | null>(null)
+
   if (rolesQuery.status === 'pending') return <p role="status">Loading roles…</p>
   if (rolesQuery.status === 'error') return <p role="alert">Couldn't load roles.</p>
 
@@ -22,6 +30,16 @@ export function RoleClaims({ teamId, incidentId }: RoleClaimsProps) {
 
   function findClaim(role: IncidentRoleName): IncidentRoleClaim | undefined {
     return claims.find((claim) => claim.role === role)
+  }
+
+  function handleClaim(role: IncidentRoleName) {
+    setPendingRole(role)
+    claimRole.mutate(role, { onSettled: () => setPendingRole(null) })
+  }
+
+  function handleRelease(role: IncidentRoleName) {
+    setPendingRole(role)
+    releaseRole.mutate(role, { onSettled: () => setPendingRole(null) })
   }
 
   return (
@@ -34,23 +52,20 @@ export function RoleClaims({ teamId, incidentId }: RoleClaimsProps) {
         {ROLES.map((role) => {
           const claim = findClaim(role)
           const isMine = claim?.userId === currentUser?.id
+          const isRowPending = pendingRole === role
 
           return (
             <li key={role}>
               <strong>{role}</strong> —{' '}
               {claim ? (isMine ? 'you' : 'claimed') : 'unclaimed'}
               {!claim && (
-                <button type="button" onClick={() => claimRole.mutate(role)} disabled={claimRole.isPending}>
-                  Claim
+                <button type="button" onClick={() => handleClaim(role)} disabled={isRowPending}>
+                  {isRowPending ? 'Claiming…' : 'Claim'}
                 </button>
               )}
               {claim && (
-                <button
-                  type="button"
-                  onClick={() => releaseRole.mutate(role)}
-                  disabled={releaseRole.isPending}
-                >
-                  Release
+                <button type="button" onClick={() => handleRelease(role)} disabled={isRowPending}>
+                  {isRowPending ? 'Releasing…' : 'Release'}
                 </button>
               )}
             </li>

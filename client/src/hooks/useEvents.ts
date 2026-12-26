@@ -1,7 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import * as eventsApi from '../api/eventsApi'
 
-function eventsQueryKey(teamId: string, incidentId: string) {
+// Exported so useRoles.ts can invalidate just the timeline after a claim/
+// release, without needing to invalidate (and re-fetch) the roles list
+// too — that part is updated directly from the mutation's own response.
+export function eventsQueryKey(teamId: string, incidentId: string) {
   return ['incidents', teamId, incidentId, 'events'] as const
 }
 
