@@ -10,6 +10,8 @@ const MAX_PAGE_SIZE = 100
 export interface ListIncidentsParams {
   limit?: number
   cursor?: string
+  status?: IncidentStatus
+  severity?: Severity
 }
 
 export interface ListIncidentsResult {
@@ -60,13 +62,18 @@ function decodeCursor(cursor: string): bigint {
 
 export async function listIncidents(
   teamId: string,
-  { limit, cursor }: ListIncidentsParams,
+  { limit, cursor, status, severity }: ListIncidentsParams,
 ): Promise<ListIncidentsResult> {
   const pageSize = Math.min(limit ?? DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE)
   const afterSeq = cursor ? decodeCursor(cursor) : null
 
   const rows = await prisma.incident.findMany({
-    where: { teamId, ...(afterSeq !== null ? { seq: { lt: afterSeq } } : {}) },
+    where: {
+      teamId,
+      ...(status ? { status: toDbStatus(status) } : {}),
+      ...(severity ? { severity: toDbSeverity(severity) } : {}),
+      ...(afterSeq !== null ? { seq: { lt: afterSeq } } : {}),
+    },
     orderBy: { seq: 'desc' },
     take: pageSize + 1,
   })

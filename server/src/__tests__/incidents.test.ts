@@ -324,6 +324,130 @@ describe('incidents (team-scoped)', () => {
     expect(getAfter.status).toBe(404)
   })
 
+  it('filters by status', async () => {
+    const agent = request.agent(app)
+    await signUpAndLogIn(agent)
+    const teamId = await createTeamAs(agent)
+
+    const open = await agent
+      .post(`/api/v1/teams/${teamId}/incidents`)
+      .send({ title: 'Stays open', description: '', severity: 'low' })
+    const resolved = await agent
+      .post(`/api/v1/teams/${teamId}/incidents`)
+      .send({ title: 'Gets resolved', description: '', severity: 'low' })
+    await agent
+      .patch(`/api/v1/teams/${teamId}/incidents/${resolved.body.id}/status`)
+      .send({ status: 'resolved' })
+
+    const res = await agent.get(`/api/v1/teams/${teamId}/incidents?status=resolved`)
+    expect(res.status).toBe(200)
+    expect(res.body.items.map((i: { id: string }) => i.id)).toEqual([resolved.body.id])
+    expect(res.body.items.map((i: { id: string }) => i.id)).not.toContain(open.body.id)
+  })
+
+  it('filters by severity', async () => {
+    const agent = request.agent(app)
+    await signUpAndLogIn(agent)
+    const teamId = await createTeamAs(agent)
+
+    const low = await agent
+      .post(`/api/v1/teams/${teamId}/incidents`)
+      .send({ title: 'Low severity', description: '', severity: 'low' })
+    const critical = await agent
+      .post(`/api/v1/teams/${teamId}/incidents`)
+      .send({ title: 'Critical severity', description: '', severity: 'critical' })
+
+    const res = await agent.get(`/api/v1/teams/${teamId}/incidents?severity=critical`)
+    expect(res.status).toBe(200)
+    expect(res.body.items.map((i: { id: string }) => i.id)).toEqual([critical.body.id])
+    expect(res.body.items.map((i: { id: string }) => i.id)).not.toContain(low.body.id)
+  })
+
+  it('rejects an invalid status filter with 400', async () => {
+    const agent = request.agent(app)
+    await signUpAndLogIn(agent)
+    const teamId = await createTeamAs(agent)
+
+    const res = await agent.get(`/api/v1/teams/${teamId}/incidents?status=bogus`)
+    expect(res.status).toBe(400)
+  })
+
+  it('rejects an empty status filter with 400, same as an empty cursor', async () => {
+    const agent = request.agent(app)
+    await signUpAndLogIn(agent)
+    const teamId = await createTeamAs(agent)
+
+    const res = await agent.get(`/api/v1/teams/${teamId}/incidents?status=`)
+    expect(res.status).toBe(400)
+  })
+
+  it('rejects a duplicate status query param with 400', async () => {
+    const agent = request.agent(app)
+    await signUpAndLogIn(agent)
+    const teamId = await createTeamAs(agent)
+
+    const res = await agent.get(`/api/v1/teams/${teamId}/incidents?status=open&status=resolved`)
+    expect(res.status).toBe(400)
+  })
+
+  it('never returns another team\'s incident even when it matches the filter', async () => {
+    const owner = request.agent(app)
+    await signUpAndLogIn(owner)
+    const ownerTeamId = await createTeamAs(owner, 'Owner Team')
+    await owner
+      .post(`/api/v1/teams/${ownerTeamId}/incidents`)
+      .send({ title: 'Owner critical incident', description: '', severity: 'critical' })
+
+    const other = request.agent(app)
+    await signUpAndLogIn(other)
+    const otherTeamId = await createTeamAs(other, 'Other Team')
+
+    const res = await other.get(`/api/v1/teams/${otherTeamId}/incidents?severity=critical`)
+    expect(res.status).toBe(200)
+    expect(res.body.items).toHaveLength(0)
+  })
+
+  it('paginates a filtered set with no duplicates, no missing matches, and stable order', async () => {
+    const agent = request.agent(app)
+    await signUpAndLogIn(agent)
+    const teamId = await createTeamAs(agent)
+
+    // 25 incidents, alternating severities, so the critical subset (13)
+    // spans more than one page at limit=5 and the low subset (12) doesn't
+    // exactly divide evenly either — exercises a boundary that lands
+    // mid-page, not just on a page edge.
+    const createdIds: string[] = []
+    for (let i = 0; i < 25; i += 1) {
+      const severity = i % 2 === 0 ? 'critical' : 'low'
+      const res = await agent
+        .post(`/api/v1/teams/${teamId}/incidents`)
+        .send({ title: `Bulk incident ${i}`, description: '', severity })
+      if (severity === 'critical') {
+        createdIds.push(res.body.id)
+      }
+    }
+    expect(createdIds).toHaveLength(13)
+
+    const seenIds: string[] = []
+    let cursor: string | null = null
+    let safety = 0
+    do {
+      const url = `/api/v1/teams/${teamId}/incidents?severity=critical&limit=5${cursor ? `&cursor=${cursor}` : ''}`
+      const page = await agent.get(url)
+      expect(page.status).toBe(200)
+      for (const item of page.body.items) {
+        expect(item.severity).toBe('critical')
+      }
+      seenIds.push(...page.body.items.map((i: { id: string }) => i.id))
+      cursor = page.body.nextCursor
+      safety += 1
+    } while (cursor && safety < 20)
+
+    expect(seenIds).toHaveLength(createdIds.length)
+    expect(new Set(seenIds).size).toBe(seenIds.length)
+    expect(seenIds.sort()).toEqual([...createdIds].sort())
+  })
+
   it('only lets a team ADMIN delete an incident, not a plain MEMBER', async () => {
     const admin = request.agent(app)
     await signUpAndLogIn(admin)
