@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { CommentForm } from './CommentForm'
 import { RoleClaims } from './RoleClaims'
 import { useEventsList, usePostComment } from '../hooks/useEvents'
@@ -31,12 +31,21 @@ export function IncidentDetail({ teamId, incident, isTeamAdmin, onBack }: Incide
   useIncidentStream(teamId, incident.id)
   const { data, status } = useEventsList(teamId, incident.id)
   const postComment = usePostComment(teamId, incident.id)
+  const headingRef = useRef<HTMLHeadingElement>(null)
 
   // A fresh key per pending submission — regenerated only after a
   // successful post, so a retried request (double-click, flaky network)
   // reuses the same key and the server replays the original comment
   // instead of creating a duplicate.
   const [idempotencyKey, setIdempotencyKey] = useState(() => crypto.randomUUID())
+
+  // Moves focus onto this view when it mounts — without it, focus is
+  // dropped to the document body after "View timeline" swaps the whole
+  // list out for this detail view, which is disorienting for keyboard
+  // and screen reader users since nothing tells them where they landed.
+  useEffect(() => {
+    headingRef.current?.focus()
+  }, [])
 
   async function handleSubmit(message: string) {
     await postComment.mutateAsync({ message, idempotencyKey })
@@ -49,7 +58,9 @@ export function IncidentDetail({ teamId, incident, isTeamAdmin, onBack }: Incide
         Back to incidents
       </button>
 
-      <h2>{incident.title}</h2>
+      <h2 ref={headingRef} tabIndex={-1}>
+        {incident.title}
+      </h2>
       <p>
         {incident.severity} — {incident.status}
         {incident.resolvedAt && <> — resolved {new Date(incident.resolvedAt).toLocaleString()}</>}

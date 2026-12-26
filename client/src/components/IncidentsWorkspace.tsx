@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { IncidentDetail } from './IncidentDetail'
 import { IncidentFilters } from './IncidentFilters'
 import { IncidentForm } from './IncidentForm'
@@ -28,6 +28,8 @@ const SEVERITY_VALUES: Severity[] = ['low', 'medium', 'high', 'critical']
 
 export function IncidentsWorkspace({ teamId, onSwitchTeam }: IncidentsWorkspaceProps) {
   const [viewingIncidentId, setViewingIncidentId] = useState<string | null>(null)
+  const incidentsHeadingRef = useRef<HTMLHeadingElement>(null)
+  const wasViewingIncident = useRef(false)
   const [statusFilter, setStatusFilter] = useState<IncidentStatus | 'all'>(() =>
     readFilterParam('status', STATUS_VALUES),
   )
@@ -71,6 +73,16 @@ export function IncidentsWorkspace({ teamId, onSwitchTeam }: IncidentsWorkspaceP
   const allItems = dedupeIncidentsById(data?.pages.flatMap((page) => page.items) ?? [])
   const viewingIncident = allItems.find((incident) => incident.id === viewingIncidentId)
 
+  // Mirrors the detail view's own focus-on-mount behavior: moves focus
+  // back onto the list heading when returning from it, instead of
+  // leaving it dropped on the document body.
+  useEffect(() => {
+    if (!viewingIncident && wasViewingIncident.current) {
+      incidentsHeadingRef.current?.focus()
+    }
+    wasViewingIncident.current = Boolean(viewingIncident)
+  }, [viewingIncident])
+
   if (viewingIncident) {
     return (
       <main>
@@ -103,7 +115,9 @@ export function IncidentsWorkspace({ teamId, onSwitchTeam }: IncidentsWorkspaceP
       </section>
 
       <section>
-        <h2>Incidents</h2>
+        <h2 ref={incidentsHeadingRef} tabIndex={-1}>
+          Incidents
+        </h2>
         {status === 'pending' && <p role="status">Loading incidents…</p>}
         {status === 'error' && <p role="alert">Couldn't load incidents. Try refreshing.</p>}
         {status === 'success' && (
