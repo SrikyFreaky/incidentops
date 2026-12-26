@@ -45,6 +45,6 @@ Daily log of what got built. Updated as I go.
       actor-from-session, idempotency replay/conflict, admin-only delete
 
 ## Day 9
-- [ ] Per-incident role claiming (commander/responder/observer)
-- [ ] Claim/release recorded on the timeline
-- [ ] Duplicate claim rejected; simultaneous claims — exactly one wins
+- [x] Per-incident role claiming (commander/responder/observer)
+- [x] Claim/release recorded on the timeline
+- [x] Duplicate claim rejected; simultaneous claims — exactly one wins

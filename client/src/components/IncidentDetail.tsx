@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { CommentForm } from './CommentForm'
+import { RoleClaims } from './RoleClaims'
 import { useEventsList, usePostComment } from '../hooks/useEvents'
 import type { Incident, IncidentEvent } from '../types'
 
@@ -17,6 +18,10 @@ function eventLabel(event: IncidentEvent): string {
       return 'Status changed'
     case 'comment':
       return 'Comment'
+    case 'role_claimed':
+      return 'Role claimed'
+    case 'role_released':
+      return 'Role released'
   }
 }
 
@@ -49,6 +54,8 @@ export function IncidentDetail({ teamId, incident, onBack }: IncidentDetailProps
         {incident.resolvedAt && <> — resolved {new Date(incident.resolvedAt).toLocaleString()}</>}
       </p>
       {incident.description && <p>{incident.description}</p>}
+
+      <RoleClaims teamId={teamId} incidentId={incident.id} />
 
       <h3>Timeline</h3>
       {status === 'pending' && <p role="status">Loading timeline…</p>}
