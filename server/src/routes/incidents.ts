@@ -1,12 +1,15 @@
 import { Router } from 'express'
+import * as actionItemsController from '../controllers/actionItemsController'
 import * as eventsController from '../controllers/eventsController'
 import * as incidentsController from '../controllers/incidentsController'
 import * as rolesController from '../controllers/rolesController'
 import * as streamController from '../controllers/streamController'
-import { requireAuth, requireRole, requireTeamMembership } from '../middleware/auth'
+import { blockActiveObserver, requireAuth, requireRole, requireTeamMembership } from '../middleware/auth'
 import { validate } from '../middleware/validate'
+import { actionItemIdParamsSchema, createActionItemSchema } from '../schemas/actionItem'
 import { createCommentSchema } from '../schemas/event'
 import {
+  changeSeveritySchema,
   changeStatusSchema,
   incidentIdParamsSchema,
   listIncidentsQuerySchema,
@@ -45,7 +48,16 @@ incidentsRouter.patch(
   '/:id/status',
   validate('params', incidentIdParamsSchema),
   validate('body', changeStatusSchema),
+  blockActiveObserver(),
   incidentsController.changeStatus,
+)
+
+incidentsRouter.patch(
+  '/:id/severity',
+  validate('params', incidentIdParamsSchema),
+  validate('body', changeSeveritySchema),
+  blockActiveObserver(),
+  incidentsController.changeSeverity,
 )
 
 incidentsRouter.delete(
@@ -67,6 +79,7 @@ incidentsRouter.post(
   '/:id/events',
   validate('params', incidentIdParamsSchema),
   validate('body', createCommentSchema),
+  blockActiveObserver(),
   eventsController.createComment,
 )
 
@@ -92,4 +105,32 @@ incidentsRouter.get(
   '/:id/stream',
   validate('params', incidentIdParamsSchema),
   streamController.stream,
+)
+
+incidentsRouter.get(
+  '/:id/action-items',
+  validate('params', incidentIdParamsSchema),
+  actionItemsController.list,
+)
+
+incidentsRouter.post(
+  '/:id/action-items',
+  validate('params', incidentIdParamsSchema),
+  validate('body', createActionItemSchema),
+  blockActiveObserver(),
+  actionItemsController.create,
+)
+
+incidentsRouter.post(
+  '/:id/action-items/:actionItemId/complete',
+  validate('params', actionItemIdParamsSchema),
+  blockActiveObserver(),
+  actionItemsController.complete,
+)
+
+incidentsRouter.post(
+  '/:id/action-items/:actionItemId/reopen',
+  validate('params', actionItemIdParamsSchema),
+  blockActiveObserver(),
+  actionItemsController.reopen,
 )

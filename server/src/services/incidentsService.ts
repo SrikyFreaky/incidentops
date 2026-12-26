@@ -44,6 +44,21 @@ function toIncident(row: DbIncident): Incident {
     status: toApiStatus(row.status),
     createdAt: row.createdAt.toISOString(),
     resolvedAt: row.resolvedAt ? row.resolvedAt.toISOString() : null,
+    // Deterministic from the two timestamps already on the row — not
+    // stored separately, so it can never drift out of sync with them.
+    // Null until resolved: an open incident's duration isn't "over" yet.
+    // Clamped at 0: `createdAt` is the database's own clock
+    // (`DEFAULT CURRENT_TIMESTAMP`), but `resolvedAt` is set from the
+    // app server's clock (`new Date()` in `changeIncidentStatus`) — two
+    // different clocks that can disagree by a millisecond or two, which
+    // on a very fast resolve (same millisecond, in practice only ever
+    // seen in tests) can otherwise come out slightly negative. A
+    // negative duration is never meaningful, so clamping is the honest
+    // fix for the symptom; the actual root cause (two clock sources for
+    // what's conceptually one elapsed-time measurement) is a real,
+    // pre-existing inconsistency this didn't introduce and doesn't fully
+    // resolve.
+    durationMs: row.resolvedAt ? Math.max(0, row.resolvedAt.getTime() - row.createdAt.getTime()) : null,
   }
 }
 
@@ -63,6 +78,7 @@ function decodeCursor(cursor: string): bigint {
 export async function listIncidents(
   teamId: string,
   { limit, cursor, status, severity }: ListIncidentsParams,
+  viewerId: string,
 ): Promise<ListIncidentsResult> {
   const pageSize = Math.min(limit ?? DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE)
   const afterSeq = cursor ? decodeCursor(cursor) : null
@@ -74,6 +90,16 @@ export async function listIncidents(
       ...(severity ? { severity: toDbSeverity(severity) } : {}),
       ...(afterSeq !== null ? { seq: { lt: afterSeq } } : {}),
     },
+    // Scoped to this one viewer's own claims, not a general roles
+    // fetch — the list view only needs a yes/no per row to decide
+    // whether to show status-change controls that would otherwise be a
+    // guaranteed 403 for an active observer.
+    include: {
+      roleClaims: {
+        where: { userId: viewerId, role: 'OBSERVER', releasedAt: null },
+        select: { id: true },
+      },
+    },
     orderBy: { seq: 'desc' },
     take: pageSize + 1,
   })
@@ -83,7 +109,10 @@ export async function listIncidents(
   const last = page[page.length - 1]
 
   return {
-    items: page.map(toIncident),
+    items: page.map((row) => ({
+      ...toIncident(row),
+      viewerIsActiveObserver: row.roleClaims.length > 0,
+    })),
     nextCursor: hasMore && last ? encodeCursor(last.seq) : null,
   }
 }
@@ -161,6 +190,42 @@ export async function changeIncidentStatus(
         incidentId: id,
         type: 'STATUS_CHANGED',
         message: `Status changed from ${currentStatus} to ${status}`,
+        actorId,
+      },
+    })
+
+    return incident
+  })
+
+  return toIncident(updated)
+}
+
+export async function changeIncidentSeverity(
+  teamId: string,
+  id: string,
+  severity: Severity,
+  actorId: string,
+): Promise<Incident> {
+  const existing = await prisma.incident.findFirst({ where: { id, teamId } })
+  if (!existing) throw ApiError.notFound(`No incident with id ${id}.`)
+
+  const currentSeverity = toApiSeverity(existing.severity)
+  // Same-value is a no-op: no update, and critically no duplicate
+  // SEVERITY_CHANGED event — re-submitting the form with the current
+  // value already selected shouldn't pollute the timeline.
+  if (currentSeverity === severity) return toIncident(existing)
+
+  const updated = await prisma.$transaction(async (tx) => {
+    const incident = await tx.incident.update({
+      where: { id },
+      data: { severity: toDbSeverity(severity) },
+    })
+
+    await tx.incidentEvent.create({
+      data: {
+        incidentId: id,
+        type: 'SEVERITY_CHANGED',
+        message: `Severity changed from ${currentSeverity} to ${severity}`,
         actorId,
       },
     })

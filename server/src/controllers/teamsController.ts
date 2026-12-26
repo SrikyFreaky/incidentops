@@ -14,3 +14,9 @@ export async function listMine(req: Request, res: Response) {
   const teams = await teamsService.listTeamsForUser(req.currentUser!.id)
   res.status(200).json({ items: teams })
 }
+
+export async function listMembers(req: Request, res: Response) {
+  const teamId = req.params.teamId as string
+  const members = await teamsService.listTeamMembers(teamId)
+  res.status(200).json({ items: members })
+}

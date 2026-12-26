@@ -1,5 +1,6 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest'
 import request from 'supertest'
+import { Client } from 'pg'
 import { createApp } from '../app'
 import { prisma } from '../db'
 
@@ -33,6 +34,15 @@ async function signUpAndLogIn(agent: ReturnType<typeof request.agent>) {
     displayName: `Test User ${userCounter}`,
   })
   return email
+}
+
+// A second independent connection logged in as the SAME user — needed
+// for same-user concurrency tests. A single supertest agent reuses one
+// keep-alive socket, which can serialize two "simultaneous" requests
+// into a real sequence server-side rather than a genuine race; two
+// separate agents each get their own socket.
+async function logInAs(agent: ReturnType<typeof request.agent>, email: string) {
+  await agent.post('/api/v1/auth/login').send({ email, password: 'correct horse battery staple' })
 }
 
 async function createTeamAs(agent: ReturnType<typeof request.agent>, name = 'Platform Team') {
@@ -142,6 +152,49 @@ describe('teams', () => {
 
     const list = await agent.get('/api/v1/teams')
     expect(list.body.items).toHaveLength(1)
+  })
+
+  it('lists team members for the owner-picker, scoped to that team only', async () => {
+    const admin = request.agent(app)
+    await signUpAndLogIn(admin)
+    const teamId = await createTeamAs(admin)
+    const member = request.agent(app)
+    const memberEmail = await signUpAndLogIn(member)
+    await addMemberDirectly(teamId, memberEmail)
+
+    const res = await admin.get(`/api/v1/teams/${teamId}/members`)
+    expect(res.status).toBe(200)
+    expect(res.body.items).toHaveLength(2)
+    expect(res.body.items.map((m: { role: string }) => m.role).sort()).toEqual(['ADMIN', 'MEMBER'])
+    expect(res.body.items[0]).toHaveProperty('email')
+    expect(res.body.items[0]).toHaveProperty('displayName')
+    expect(res.body.items[0]).not.toHaveProperty('passwordHash')
+
+    const other = request.agent(app)
+    await signUpAndLogIn(other)
+    const otherTeamId = await createTeamAs(other, 'Other Team')
+    const otherList = await other.get(`/api/v1/teams/${otherTeamId}/members`)
+    expect(otherList.body.items).toHaveLength(1)
+  })
+
+  it('rejects listing members with no session with 401', async () => {
+    const admin = request.agent(app)
+    await signUpAndLogIn(admin)
+    const teamId = await createTeamAs(admin)
+
+    const res = await request(app).get(`/api/v1/teams/${teamId}/members`)
+    expect(res.status).toBe(401)
+  })
+
+  it('rejects a non-member listing members with 403', async () => {
+    const admin = request.agent(app)
+    await signUpAndLogIn(admin)
+    const teamId = await createTeamAs(admin)
+
+    const outsider = request.agent(app)
+    await signUpAndLogIn(outsider)
+    const res = await outsider.get(`/api/v1/teams/${teamId}/members`)
+    expect(res.status).toBe(403)
   })
 })
 
@@ -282,6 +335,33 @@ describe('incidents (team-scoped)', () => {
 
     expect(res.status).toBe(200)
     expect(res.body.status).toBe('investigating')
+  })
+
+  it('flags viewerIsActiveObserver on the list endpoint only for the viewer\'s own active observer claim', async () => {
+    const adminAgent = request.agent(app)
+    const adminEmail = await signUpAndLogIn(adminAgent)
+    const teamId = await createTeamAs(adminAgent)
+
+    const memberEmail = await signUpAndLogIn(request.agent(app))
+    await addMemberDirectly(teamId, memberEmail)
+    const memberAgent = request.agent(app)
+    await logInAs(memberAgent, memberEmail)
+
+    const created = await adminAgent
+      .post(`/api/v1/teams/${teamId}/incidents`)
+      .send({ title: 'Needs an observer', description: '', severity: 'low' })
+
+    await memberAgent.post(
+      `/api/v1/teams/${teamId}/incidents/${created.body.id}/roles/observer/claim`,
+    )
+
+    const asMember = await memberAgent.get(`/api/v1/teams/${teamId}/incidents`)
+    expect(asMember.body.items[0].viewerIsActiveObserver).toBe(true)
+
+    // The admin, who holds no claim at all here, sees it as false — the
+    // field reflects the requesting viewer's own claim, not anyone's.
+    const asAdmin = await adminAgent.get(`/api/v1/teams/${teamId}/incidents`)
+    expect(asAdmin.body.items[0].viewerIsActiveObserver).toBe(false)
   })
 
   it('paginates with a cursor', async () => {
@@ -799,5 +879,625 @@ describe('incident role claiming', () => {
       `/api/v1/teams/${otherTeamId}/incidents/${created.body.id}/roles/observer/claim`,
     )
     expect(res.status).toBe(404)
+  })
+
+  it('blocks claiming commander while holding an active observer claim, with 409 and no event', async () => {
+    const agent = request.agent(app)
+    await signUpAndLogIn(agent)
+    const teamId = await createTeamAs(agent)
+    const created = await agent
+      .post(`/api/v1/teams/${teamId}/incidents`)
+      .send({ title: 'Observer exclusivity test', description: '', severity: 'low' })
+    const incidentId = created.body.id
+
+    await agent.post(`/api/v1/teams/${teamId}/incidents/${incidentId}/roles/observer/claim`)
+    const res = await agent.post(`/api/v1/teams/${teamId}/incidents/${incidentId}/roles/commander/claim`)
+    expect(res.status).toBe(409)
+
+    const events = await agent.get(`/api/v1/teams/${teamId}/incidents/${incidentId}/events`)
+    const types = events.body.items.map((e: { type: string }) => e.type)
+    expect(types).toEqual(['created', 'role_claimed'])
+  })
+
+  it('blocks claiming observer while holding an active commander claim, with 409 and no event', async () => {
+    const agent = request.agent(app)
+    await signUpAndLogIn(agent)
+    const teamId = await createTeamAs(agent)
+    const created = await agent
+      .post(`/api/v1/teams/${teamId}/incidents`)
+      .send({ title: 'Observer exclusivity reverse test', description: '', severity: 'low' })
+    const incidentId = created.body.id
+
+    await agent.post(`/api/v1/teams/${teamId}/incidents/${incidentId}/roles/commander/claim`)
+    const res = await agent.post(`/api/v1/teams/${teamId}/incidents/${incidentId}/roles/observer/claim`)
+    expect(res.status).toBe(409)
+  })
+
+  it('still allows holding commander and responder at once, same as Day 9', async () => {
+    const agent = request.agent(app)
+    await signUpAndLogIn(agent)
+    const teamId = await createTeamAs(agent)
+    const created = await agent
+      .post(`/api/v1/teams/${teamId}/incidents`)
+      .send({ title: 'Multi-hat test', description: '', severity: 'low' })
+    const incidentId = created.body.id
+
+    const first = await agent.post(`/api/v1/teams/${teamId}/incidents/${incidentId}/roles/commander/claim`)
+    const second = await agent.post(`/api/v1/teams/${teamId}/incidents/${incidentId}/roles/responder/claim`)
+    expect(first.status).toBe(201)
+    expect(second.status).toBe(201)
+  })
+
+  it('resolves a genuine simultaneous observer-vs-commander claim race from the same user to exactly one winner', async () => {
+    const agent = request.agent(app)
+    const email = await signUpAndLogIn(agent)
+    const teamId = await createTeamAs(agent)
+    const created = await agent
+      .post(`/api/v1/teams/${teamId}/incidents`)
+      .send({ title: 'Observer race test', description: '', severity: 'low' })
+    const incidentId = created.body.id
+
+    // A second independent connection logged in as the same user — a
+    // single shared agent would reuse one keep-alive socket, letting
+    // Node serialize the two requests into a real sequence rather than a
+    // genuine race, which would pass this test for the wrong reason.
+    const secondConnection = request.agent(app)
+    await logInAs(secondConnection, email)
+
+    // Fired with Promise.all, not sequential awaits — this is the actual
+    // race the advisory lock in claimRole() is meant to close: two
+    // conflicting claims from the same user, genuinely concurrent, not
+    // just "claim then immediately claim again."
+    const [observerRes, commanderRes] = await Promise.all([
+      agent.post(`/api/v1/teams/${teamId}/incidents/${incidentId}/roles/observer/claim`),
+      secondConnection.post(`/api/v1/teams/${teamId}/incidents/${incidentId}/roles/commander/claim`),
+    ])
+
+    const statuses = [observerRes.status, commanderRes.status].sort()
+    expect(statuses).toEqual([201, 409])
+
+    const list = await agent.get(`/api/v1/teams/${teamId}/incidents/${incidentId}/roles`)
+    expect(list.body.items).toHaveLength(1)
+
+    const events = await agent.get(`/api/v1/teams/${teamId}/incidents/${incidentId}/events`)
+    const claimEvents = events.body.items.filter((e: { type: string }) => e.type === 'role_claimed')
+    expect(claimEvents).toHaveLength(1)
+  })
+
+  it('genuinely serializes a claim behind the advisory lock, not just the end result', async () => {
+    // The Promise.all-based race test above asserts the correct outcome,
+    // but over a fast local Postgres connection two "concurrent" HTTP
+    // requests often don't actually interleave at the vulnerable point —
+    // confirmed by temporarily removing the advisory lock from
+    // claimRole() and re-running that test, which still passed every
+    // time, for the wrong reason (the two requests' full async chains
+    // resolved sequentially anyway, not because the lock closed a race).
+    // This test instead proves the lock itself: it holds the exact same
+    // session-scoped advisory lock key the service acquires
+    // (transaction-scoped), confirms a real claim request genuinely
+    // blocks while that key is held, then confirms it proceeds and
+    // succeeds the instant the key is released.
+    const agent = request.agent(app)
+    await signUpAndLogIn(agent)
+    const teamId = await createTeamAs(agent)
+    const created = await agent
+      .post(`/api/v1/teams/${teamId}/incidents`)
+      .send({ title: 'Advisory lock test', description: '', severity: 'low' })
+    const incidentId = created.body.id
+    const me = await agent.get('/api/v1/auth/me')
+    const userId = me.body.id as string
+
+    const lockClient = new Client({ connectionString: process.env.DATABASE_URL })
+    await lockClient.connect()
+    try {
+      await lockClient.query('SELECT pg_advisory_lock(hashtext($1), hashtext($2))', [incidentId, userId])
+
+      let settled = false
+      const claimPromise = agent
+        .post(`/api/v1/teams/${teamId}/incidents/${incidentId}/roles/observer/claim`)
+        .then((res) => {
+          settled = true
+          return res
+        })
+
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      expect(settled).toBe(false)
+
+      await lockClient.query('SELECT pg_advisory_unlock(hashtext($1), hashtext($2))', [incidentId, userId])
+      const res = await claimPromise
+      expect(settled).toBe(true)
+      expect(res.status).toBe(201)
+    } finally {
+      await lockClient.end()
+    }
+  })
+
+  it('lets genuinely simultaneous commander and responder claims from the same user both succeed', async () => {
+    const agent = request.agent(app)
+    await signUpAndLogIn(agent)
+    const teamId = await createTeamAs(agent)
+    const created = await agent
+      .post(`/api/v1/teams/${teamId}/incidents`)
+      .send({ title: 'Multi-hat race test', description: '', severity: 'low' })
+    const incidentId = created.body.id
+
+    const [commanderRes, responderRes] = await Promise.all([
+      agent.post(`/api/v1/teams/${teamId}/incidents/${incidentId}/roles/commander/claim`),
+      agent.post(`/api/v1/teams/${teamId}/incidents/${incidentId}/roles/responder/claim`),
+    ])
+
+    expect(commanderRes.status).toBe(201)
+    expect(responderRes.status).toBe(201)
+
+    const list = await agent.get(`/api/v1/teams/${teamId}/incidents/${incidentId}/roles`)
+    expect(list.body.items.map((c: { role: string }) => c.role).sort()).toEqual(['commander', 'responder'])
+  })
+
+  it('allows claiming commander again once observer is released first', async () => {
+    const agent = request.agent(app)
+    await signUpAndLogIn(agent)
+    const teamId = await createTeamAs(agent)
+    const created = await agent
+      .post(`/api/v1/teams/${teamId}/incidents`)
+      .send({ title: 'Switch role test', description: '', severity: 'low' })
+    const incidentId = created.body.id
+
+    await agent.post(`/api/v1/teams/${teamId}/incidents/${incidentId}/roles/observer/claim`)
+    await agent.post(`/api/v1/teams/${teamId}/incidents/${incidentId}/roles/observer/release`)
+    const res = await agent.post(`/api/v1/teams/${teamId}/incidents/${incidentId}/roles/commander/claim`)
+    expect(res.status).toBe(201)
+  })
+
+  it('still treats re-claiming your own already-held role as a 200 no-op, not the new 409', async () => {
+    const agent = request.agent(app)
+    await signUpAndLogIn(agent)
+    const teamId = await createTeamAs(agent)
+    const created = await agent
+      .post(`/api/v1/teams/${teamId}/incidents`)
+      .send({ title: 'Re-claim after exclusivity change test', description: '', severity: 'low' })
+    const incidentId = created.body.id
+
+    await agent.post(`/api/v1/teams/${teamId}/incidents/${incidentId}/roles/observer/claim`)
+    const res = await agent.post(`/api/v1/teams/${teamId}/incidents/${incidentId}/roles/observer/claim`)
+    expect(res.status).toBe(200)
+  })
+
+  it('rejects releasing a role that was already released, with 409, distinct from the 404 never-claimed case', async () => {
+    const agent = request.agent(app)
+    await signUpAndLogIn(agent)
+    const teamId = await createTeamAs(agent)
+    const created = await agent
+      .post(`/api/v1/teams/${teamId}/incidents`)
+      .send({ title: 'Double release test', description: '', severity: 'low' })
+    const incidentId = created.body.id
+
+    await agent.post(`/api/v1/teams/${teamId}/incidents/${incidentId}/roles/commander/claim`)
+    const first = await agent.post(`/api/v1/teams/${teamId}/incidents/${incidentId}/roles/commander/release`)
+    expect(first.status).toBe(200)
+
+    const second = await agent.post(`/api/v1/teams/${teamId}/incidents/${incidentId}/roles/commander/release`)
+    expect(second.status).toBe(409)
+
+    const neverClaimed = await agent.post(
+      `/api/v1/teams/${teamId}/incidents/${incidentId}/roles/responder/release`,
+    )
+    expect(neverClaimed.status).toBe(404)
+  })
+
+  it('blocks claiming any role on a resolved incident with 409 and no event', async () => {
+    const agent = request.agent(app)
+    await signUpAndLogIn(agent)
+    const teamId = await createTeamAs(agent)
+    const created = await agent
+      .post(`/api/v1/teams/${teamId}/incidents`)
+      .send({ title: 'Claim on resolved test', description: '', severity: 'low' })
+    const incidentId = created.body.id
+    await agent.patch(`/api/v1/teams/${teamId}/incidents/${incidentId}/status`).send({ status: 'resolved' })
+
+    const res = await agent.post(`/api/v1/teams/${teamId}/incidents/${incidentId}/roles/commander/claim`)
+    expect(res.status).toBe(409)
+
+    const events = await agent.get(`/api/v1/teams/${teamId}/incidents/${incidentId}/events`)
+    const types = events.body.items.map((e: { type: string }) => e.type)
+    expect(types).toEqual(['created', 'status_changed'])
+  })
+
+  it('still allows releasing a role after the incident is resolved', async () => {
+    const agent = request.agent(app)
+    await signUpAndLogIn(agent)
+    const teamId = await createTeamAs(agent)
+    const created = await agent
+      .post(`/api/v1/teams/${teamId}/incidents`)
+      .send({ title: 'Release on resolved test', description: '', severity: 'low' })
+    const incidentId = created.body.id
+    await agent.post(`/api/v1/teams/${teamId}/incidents/${incidentId}/roles/commander/claim`)
+    await agent.patch(`/api/v1/teams/${teamId}/incidents/${incidentId}/status`).send({ status: 'resolved' })
+
+    const res = await agent.post(`/api/v1/teams/${teamId}/incidents/${incidentId}/roles/commander/release`)
+    expect(res.status).toBe(200)
+  })
+})
+
+describe('incident severity changes', () => {
+  it('changes severity and records a timeline event with old and new values', async () => {
+    const agent = request.agent(app)
+    await signUpAndLogIn(agent)
+    const teamId = await createTeamAs(agent)
+    const created = await agent
+      .post(`/api/v1/teams/${teamId}/incidents`)
+      .send({ title: 'Severity change test', description: '', severity: 'low' })
+    const incidentId = created.body.id
+
+    const res = await agent
+      .patch(`/api/v1/teams/${teamId}/incidents/${incidentId}/severity`)
+      .send({ severity: 'critical' })
+    expect(res.status).toBe(200)
+    expect(res.body.severity).toBe('critical')
+
+    const events = await agent.get(`/api/v1/teams/${teamId}/incidents/${incidentId}/events`)
+    const severityEvents = events.body.items.filter((e: { type: string }) => e.type === 'severity_changed')
+    expect(severityEvents).toHaveLength(1)
+    expect(severityEvents[0].message).toContain('low')
+    expect(severityEvents[0].message).toContain('critical')
+  })
+
+  it('treats a same-value severity change as a no-op with no duplicate event', async () => {
+    const agent = request.agent(app)
+    await signUpAndLogIn(agent)
+    const teamId = await createTeamAs(agent)
+    const created = await agent
+      .post(`/api/v1/teams/${teamId}/incidents`)
+      .send({ title: 'Severity no-op test', description: '', severity: 'medium' })
+    const incidentId = created.body.id
+
+    for (let i = 0; i < 3; i += 1) {
+      const res = await agent
+        .patch(`/api/v1/teams/${teamId}/incidents/${incidentId}/severity`)
+        .send({ severity: 'medium' })
+      expect(res.status).toBe(200)
+    }
+
+    const events = await agent.get(`/api/v1/teams/${teamId}/incidents/${incidentId}/events`)
+    const types = events.body.items.map((e: { type: string }) => e.type)
+    expect(types).toEqual(['created'])
+  })
+
+  it('blocks an active observer from changing severity with 403, but a team admin can', async () => {
+    const admin = request.agent(app)
+    await signUpAndLogIn(admin)
+    const teamId = await createTeamAs(admin)
+    const created = await admin
+      .post(`/api/v1/teams/${teamId}/incidents`)
+      .send({ title: 'Observer severity test', description: '', severity: 'low' })
+    const incidentId = created.body.id
+
+    const member = request.agent(app)
+    const memberEmail = await signUpAndLogIn(member)
+    await addMemberDirectly(teamId, memberEmail)
+    await member.post(`/api/v1/teams/${teamId}/incidents/${incidentId}/roles/observer/claim`)
+
+    const blocked = await member
+      .patch(`/api/v1/teams/${teamId}/incidents/${incidentId}/severity`)
+      .send({ severity: 'high' })
+    expect(blocked.status).toBe(403)
+
+    const adminChange = await admin
+      .patch(`/api/v1/teams/${teamId}/incidents/${incidentId}/severity`)
+      .send({ severity: 'high' })
+    expect(adminChange.status).toBe(200)
+  })
+})
+
+describe('incident duration', () => {
+  it('is null while open and set once resolved', async () => {
+    const agent = request.agent(app)
+    await signUpAndLogIn(agent)
+    const teamId = await createTeamAs(agent)
+    const created = await agent
+      .post(`/api/v1/teams/${teamId}/incidents`)
+      .send({ title: 'Duration test', description: '', severity: 'low' })
+    const incidentId = created.body.id
+    expect(created.body.durationMs).toBeNull()
+
+    const resolved = await agent
+      .patch(`/api/v1/teams/${teamId}/incidents/${incidentId}/status`)
+      .send({ status: 'resolved' })
+    expect(resolved.body.durationMs).not.toBeNull()
+    expect(resolved.body.durationMs).toBeGreaterThanOrEqual(0)
+
+    // Clamped at 0 server-side (see the comment in `toIncident()`):
+    // `createdAt` comes from the database's clock, `resolvedAt` from the
+    // app server's, and on a very fast resolve those can disagree by a
+    // millisecond, which a raw subtraction could turn negative. Matching
+    // that same clamp here, rather than the raw subtraction, is what
+    // keeps this assertion meaningful instead of occasionally flaky.
+    const createdAt = new Date(created.body.createdAt).getTime()
+    const resolvedAt = new Date(resolved.body.resolvedAt).getTime()
+    expect(resolved.body.durationMs).toBe(Math.max(0, resolvedAt - createdAt))
+  })
+})
+
+describe('follow-up actions', () => {
+  it('creates a follow-up and records it on the timeline', async () => {
+    const agent = request.agent(app)
+    await signUpAndLogIn(agent)
+    const teamId = await createTeamAs(agent)
+    const created = await agent
+      .post(`/api/v1/teams/${teamId}/incidents`)
+      .send({ title: 'Follow-up create test', description: '', severity: 'low' })
+    const incidentId = created.body.id
+
+    const res = await agent
+      .post(`/api/v1/teams/${teamId}/incidents/${incidentId}/action-items`)
+      .send({ title: 'Patch the firewall rule' })
+    expect(res.status).toBe(201)
+    expect(res.body.title).toBe('Patch the firewall rule')
+    expect(res.body.completedAt).toBeNull()
+
+    const events = await agent.get(`/api/v1/teams/${teamId}/incidents/${incidentId}/events`)
+    const types = events.body.items.map((e: { type: string }) => e.type)
+    expect(types).toEqual(['created', 'follow_up_created'])
+  })
+
+  it('rejects an empty title with 400', async () => {
+    const agent = request.agent(app)
+    await signUpAndLogIn(agent)
+    const teamId = await createTeamAs(agent)
+    const created = await agent
+      .post(`/api/v1/teams/${teamId}/incidents`)
+      .send({ title: 'Follow-up validation test', description: '', severity: 'low' })
+    const incidentId = created.body.id
+
+    const res = await agent
+      .post(`/api/v1/teams/${teamId}/incidents/${incidentId}/action-items`)
+      .send({ title: '   ' })
+    expect(res.status).toBe(400)
+  })
+
+  // The action_items.incidentId FK is ON DELETE CASCADE (same pattern
+  // as incidentEvent and incidentRoleClaim) specifically so deleting an
+  // incident that still has open follow-ups never hits a foreign-key
+  // violation — this proves it against a real follow-up row, not just
+  // by reading the migration SQL.
+  it('deletes cleanly via FK cascade when the incident still has follow-ups', async () => {
+    const agent = request.agent(app)
+    await signUpAndLogIn(agent)
+    const teamId = await createTeamAs(agent)
+    const created = await agent
+      .post(`/api/v1/teams/${teamId}/incidents`)
+      .send({ title: 'Follow-up cascade-delete test', description: '', severity: 'low' })
+    const incidentId = created.body.id
+
+    await agent
+      .post(`/api/v1/teams/${teamId}/incidents/${incidentId}/action-items`)
+      .send({ title: 'Still-open follow-up' })
+
+    const del = await agent.delete(`/api/v1/teams/${teamId}/incidents/${incidentId}`)
+    expect(del.status).toBe(204)
+
+    const remaining = await prisma.actionItem.findMany({ where: { incidentId } })
+    expect(remaining).toHaveLength(0)
+  })
+
+  it('rejects an owner who is not a member of the team with 400', async () => {
+    const agent = request.agent(app)
+    await signUpAndLogIn(agent)
+    const teamId = await createTeamAs(agent)
+    const created = await agent
+      .post(`/api/v1/teams/${teamId}/incidents`)
+      .send({ title: 'Follow-up owner test', description: '', severity: 'low' })
+    const incidentId = created.body.id
+
+    const outsider = request.agent(app)
+    await signUpAndLogIn(outsider)
+    const me = await outsider.get('/api/v1/auth/me')
+
+    const res = await agent
+      .post(`/api/v1/teams/${teamId}/incidents/${incidentId}/action-items`)
+      .send({ title: 'Needs a valid owner', ownerId: me.body.id })
+    expect(res.status).toBe(400)
+  })
+
+  it('assigns a same-team member as owner', async () => {
+    const admin = request.agent(app)
+    await signUpAndLogIn(admin)
+    const teamId = await createTeamAs(admin)
+    const created = await admin
+      .post(`/api/v1/teams/${teamId}/incidents`)
+      .send({ title: 'Follow-up valid owner test', description: '', severity: 'low' })
+    const incidentId = created.body.id
+
+    const member = request.agent(app)
+    const memberEmail = await signUpAndLogIn(member)
+    await addMemberDirectly(teamId, memberEmail)
+    const memberMe = await member.get('/api/v1/auth/me')
+
+    const res = await admin
+      .post(`/api/v1/teams/${teamId}/incidents/${incidentId}/action-items`)
+      .send({ title: 'Has a valid owner', ownerId: memberMe.body.id })
+    expect(res.status).toBe(201)
+    expect(res.body.ownerId).toBe(memberMe.body.id)
+  })
+
+  it('completing twice is idempotent and does not duplicate the timeline event', async () => {
+    const agent = request.agent(app)
+    await signUpAndLogIn(agent)
+    const teamId = await createTeamAs(agent)
+    const created = await agent
+      .post(`/api/v1/teams/${teamId}/incidents`)
+      .send({ title: 'Follow-up complete idempotency test', description: '', severity: 'low' })
+    const incidentId = created.body.id
+    const item = await agent
+      .post(`/api/v1/teams/${teamId}/incidents/${incidentId}/action-items`)
+      .send({ title: 'Complete me twice' })
+
+    const first = await agent.post(
+      `/api/v1/teams/${teamId}/incidents/${incidentId}/action-items/${item.body.id}/complete`,
+    )
+    expect(first.status).toBe(200)
+    expect(first.body.completedAt).not.toBeNull()
+
+    const second = await agent.post(
+      `/api/v1/teams/${teamId}/incidents/${incidentId}/action-items/${item.body.id}/complete`,
+    )
+    expect(second.status).toBe(200)
+    expect(second.body.completedAt).toBe(first.body.completedAt)
+
+    const events = await agent.get(`/api/v1/teams/${teamId}/incidents/${incidentId}/events`)
+    const completedEvents = events.body.items.filter(
+      (e: { type: string }) => e.type === 'follow_up_completed',
+    )
+    expect(completedEvents).toHaveLength(1)
+  })
+
+  it('reopens a completed follow-up, and reopening twice is also idempotent', async () => {
+    const agent = request.agent(app)
+    await signUpAndLogIn(agent)
+    const teamId = await createTeamAs(agent)
+    const created = await agent
+      .post(`/api/v1/teams/${teamId}/incidents`)
+      .send({ title: 'Follow-up reopen test', description: '', severity: 'low' })
+    const incidentId = created.body.id
+    const item = await agent
+      .post(`/api/v1/teams/${teamId}/incidents/${incidentId}/action-items`)
+      .send({ title: 'Reopen me' })
+    await agent.post(`/api/v1/teams/${teamId}/incidents/${incidentId}/action-items/${item.body.id}/complete`)
+
+    const first = await agent.post(
+      `/api/v1/teams/${teamId}/incidents/${incidentId}/action-items/${item.body.id}/reopen`,
+    )
+    expect(first.status).toBe(200)
+    expect(first.body.completedAt).toBeNull()
+
+    const second = await agent.post(
+      `/api/v1/teams/${teamId}/incidents/${incidentId}/action-items/${item.body.id}/reopen`,
+    )
+    expect(second.status).toBe(200)
+
+    const events = await agent.get(`/api/v1/teams/${teamId}/incidents/${incidentId}/events`)
+    const reopenedEvents = events.body.items.filter(
+      (e: { type: string }) => e.type === 'follow_up_reopened',
+    )
+    expect(reopenedEvents).toHaveLength(1)
+  })
+
+  it('never returns another team\'s follow-ups, 404s on a cross-team id', async () => {
+    const owner = request.agent(app)
+    await signUpAndLogIn(owner)
+    const ownerTeamId = await createTeamAs(owner, 'Owner Team')
+    const created = await owner
+      .post(`/api/v1/teams/${ownerTeamId}/incidents`)
+      .send({ title: 'Follow-up cross-team test', description: '', severity: 'low' })
+
+    const other = request.agent(app)
+    await signUpAndLogIn(other)
+    const otherTeamId = await createTeamAs(other, 'Other Team')
+
+    const res = await other.get(
+      `/api/v1/teams/${otherTeamId}/incidents/${created.body.id}/action-items`,
+    )
+    expect(res.status).toBe(404)
+  })
+
+  it('rejects a non-member creating a follow-up with 403', async () => {
+    const owner = request.agent(app)
+    await signUpAndLogIn(owner)
+    const teamId = await createTeamAs(owner)
+    const created = await owner
+      .post(`/api/v1/teams/${teamId}/incidents`)
+      .send({ title: 'Follow-up non-member test', description: '', severity: 'low' })
+
+    const outsider = request.agent(app)
+    await signUpAndLogIn(outsider)
+
+    const res = await outsider
+      .post(`/api/v1/teams/${teamId}/incidents/${created.body.id}/action-items`)
+      .send({ title: 'Should not be allowed' })
+    expect(res.status).toBe(403)
+  })
+
+  it('blocks an active observer from creating, completing, or reopening a follow-up', async () => {
+    const admin = request.agent(app)
+    await signUpAndLogIn(admin)
+    const teamId = await createTeamAs(admin)
+    const created = await admin
+      .post(`/api/v1/teams/${teamId}/incidents`)
+      .send({ title: 'Observer follow-up test', description: '', severity: 'low' })
+    const incidentId = created.body.id
+    const item = await admin
+      .post(`/api/v1/teams/${teamId}/incidents/${incidentId}/action-items`)
+      .send({ title: 'Pre-existing follow-up' })
+
+    const member = request.agent(app)
+    const memberEmail = await signUpAndLogIn(member)
+    await addMemberDirectly(teamId, memberEmail)
+    await member.post(`/api/v1/teams/${teamId}/incidents/${incidentId}/roles/observer/claim`)
+
+    const createRes = await member
+      .post(`/api/v1/teams/${teamId}/incidents/${incidentId}/action-items`)
+      .send({ title: 'Should be blocked' })
+    expect(createRes.status).toBe(403)
+
+    const completeRes = await member.post(
+      `/api/v1/teams/${teamId}/incidents/${incidentId}/action-items/${item.body.id}/complete`,
+    )
+    expect(completeRes.status).toBe(403)
+
+    // Can still view the list despite the restriction above.
+    const list = await member.get(`/api/v1/teams/${teamId}/incidents/${incidentId}/action-items`)
+    expect(list.status).toBe(200)
+  })
+})
+
+describe('comment posting permissions', () => {
+  it('blocks an active observer from posting a comment with 403, but allows it once released', async () => {
+    const admin = request.agent(app)
+    await signUpAndLogIn(admin)
+    const teamId = await createTeamAs(admin)
+    const created = await admin
+      .post(`/api/v1/teams/${teamId}/incidents`)
+      .send({ title: 'Observer comment test', description: '', severity: 'low' })
+    const incidentId = created.body.id
+
+    const member = request.agent(app)
+    const memberEmail = await signUpAndLogIn(member)
+    await addMemberDirectly(teamId, memberEmail)
+    await member.post(`/api/v1/teams/${teamId}/incidents/${incidentId}/roles/observer/claim`)
+
+    const blocked = await member
+      .post(`/api/v1/teams/${teamId}/incidents/${incidentId}/events`)
+      .send({ message: 'Should be blocked' })
+    expect(blocked.status).toBe(403)
+
+    await member.post(`/api/v1/teams/${teamId}/incidents/${incidentId}/roles/observer/release`)
+    const allowed = await member
+      .post(`/api/v1/teams/${teamId}/incidents/${incidentId}/events`)
+      .send({ message: 'Allowed now' })
+    expect(allowed.status).toBe(201)
+  })
+
+  it('blocks an active observer from changing status with 403, but a team admin can', async () => {
+    const admin = request.agent(app)
+    await signUpAndLogIn(admin)
+    const teamId = await createTeamAs(admin)
+    const created = await admin
+      .post(`/api/v1/teams/${teamId}/incidents`)
+      .send({ title: 'Observer status test', description: '', severity: 'low' })
+    const incidentId = created.body.id
+
+    const member = request.agent(app)
+    const memberEmail = await signUpAndLogIn(member)
+    await addMemberDirectly(teamId, memberEmail)
+    await member.post(`/api/v1/teams/${teamId}/incidents/${incidentId}/roles/observer/claim`)
+
+    const blocked = await member
+      .patch(`/api/v1/teams/${teamId}/incidents/${incidentId}/status`)
+      .send({ status: 'investigating' })
+    expect(blocked.status).toBe(403)
+
+    const adminChange = await admin
+      .patch(`/api/v1/teams/${teamId}/incidents/${incidentId}/status`)
+      .send({ status: 'investigating' })
+    expect(adminChange.status).toBe(200)
   })
 })

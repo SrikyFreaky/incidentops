@@ -13,6 +13,10 @@ export const changeStatusSchema = z.object({
   status: statusSchema,
 })
 
+export const changeSeveritySchema = z.object({
+  severity: severitySchema,
+})
+
 export const listIncidentsQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(100).optional(),
   cursor: z.string().min(1).optional(),

@@ -36,3 +36,29 @@ export async function listTeamsForUser(userId: string): Promise<Team[]> {
     role: m.role,
   }))
 }
+
+export interface TeamMember {
+  id: string
+  email: string
+  displayName: string
+  role: 'ADMIN' | 'MEMBER'
+}
+
+// Exists only so the follow-up create form can offer an owner picker
+// scoped to real teammates — deliberately not a general member-
+// management surface: no invite, remove, or role-edit endpoint accompanies
+// this, and none should be added just because this list exists.
+export async function listTeamMembers(teamId: string): Promise<TeamMember[]> {
+  const memberships = await prisma.teamMembership.findMany({
+    where: { teamId },
+    include: { user: true },
+    orderBy: { createdAt: 'asc' },
+  })
+
+  return memberships.map((m) => ({
+    id: m.user.id,
+    email: m.user.email,
+    displayName: m.user.displayName,
+    role: m.role,
+  }))
+}

@@ -80,3 +80,36 @@ export function requireRole(role: 'ADMIN' | 'MEMBER') {
     next()
   }
 }
+
+// Observer is read-only: an active observer can view an incident, its
+// timeline, roles, and follow-ups, but can't comment, change status or
+// severity, or create/complete/reopen a follow-up. A team ADMIN bypasses
+// this regardless of any per-incident role they also hold — team-level
+// access always wins. Must run after `requireTeamMembership()` (for the
+// admin bypass) and expects an `:id` route param holding the incident id.
+export function blockActiveObserver() {
+  return async (req: Request, _res: Response, next: NextFunction) => {
+    if (req.membership?.role === 'ADMIN') {
+      next()
+      return
+    }
+
+    const incidentId = req.params.id as string | undefined
+    const userId = req.currentUser?.id
+    if (!incidentId || !userId) {
+      next()
+      return
+    }
+
+    const activeObserverClaim = await prisma.incidentRoleClaim.findFirst({
+      where: { incidentId, userId, releasedAt: null, role: 'OBSERVER' },
+    })
+
+    if (activeObserverClaim) {
+      next(ApiError.forbidden('An active observer cannot do that. Release the observer role first.'))
+      return
+    }
+
+    next()
+  }
+}

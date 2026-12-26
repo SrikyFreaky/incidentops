@@ -41,6 +41,10 @@ enum IncidentEventType {
   COMMENT
   ROLE_CLAIMED
   ROLE_RELEASED
+  SEVERITY_CHANGED
+  FOLLOW_UP_CREATED
+  FOLLOW_UP_COMPLETED
+  FOLLOW_UP_REOPENED
 }
 
 // Per-incident roles (who's commanding/responding/observing *this*
@@ -65,6 +69,8 @@ model User {
   createdIncidents Incident[]       @relation("IncidentCreatedBy")
   events           IncidentEvent[]  @relation("EventActor")
   roleClaims       IncidentRoleClaim[]
+  ownedActionItems   ActionItem[] @relation("ActionItemOwner")
+  createdActionItems ActionItem[] @relation("ActionItemCreatedBy")
 
   @@map("users")
 }
@@ -76,6 +82,7 @@ model Team {
 
   memberships TeamMembership[]
   incidents   Incident[]
+  actionItems ActionItem[]
 
   @@map("teams")
 }
@@ -97,6 +104,34 @@ model TeamMembership {
   @@map("team_memberships")
 }
 
+// Current-state table for follow-up actions, separate from the
+// append-only IncidentEvent log by design: this answers "what's the
+// current list of open/completed follow-ups," which a pure event log
+// can't answer without replaying history on every read. The matching
+// FOLLOW_UP_* IncidentEvent rows are the audit trail for *when* and *by
+// whom* a follow-up moved between states; this table is not a second
+// audit trail, it's the live view.
+model ActionItem {
+  id          String    @id @default(uuid())
+  incidentId  String
+  teamId      String
+  title       String
+  ownerId     String?
+  dueDate     DateTime?
+  completedAt DateTime?
+  createdById String
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  incident  Incident @relation(fields: [incidentId], references: [id], onDelete: Cascade)
+  team      Team     @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  owner     User?    @relation("ActionItemOwner", fields: [ownerId], references: [id], onDelete: SetNull)
+  createdBy User     @relation("ActionItemCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+
+  @@index([incidentId])
+  @@map("action_items")
+}
+
 model Incident {
   id          String         @id @default(uuid())
   // Monotonically increasing, never exposed in API responses — exists
@@ -115,10 +150,11 @@ model Incident {
   teamId      String
   createdById String
 
-  team       Team                @relation(fields: [teamId], references: [id], onDelete: Cascade)
-  createdBy  User                @relation("IncidentCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
-  events     IncidentEvent[]
-  roleClaims IncidentRoleClaim[]
+  team        Team                @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  createdBy   User                @relation("IncidentCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  events      IncidentEvent[]
+  roleClaims  IncidentRoleClaim[]
+  actionItems ActionItem[]
 
   @@map("incidents")
 }

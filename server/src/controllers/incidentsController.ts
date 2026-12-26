@@ -3,6 +3,7 @@ import { getValidated } from '../middleware/validate'
 import { broadcastIncidentUpdate } from '../realtime/incidentStream'
 import * as incidentsService from '../services/incidentsService'
 import type {
+  changeSeveritySchema,
   changeStatusSchema,
   incidentIdParamsSchema,
   listIncidentsQuerySchema,
@@ -14,7 +15,7 @@ import type { Infer } from '../middleware/validate'
 export async function list(req: Request, res: Response) {
   const params = getValidated<Infer<typeof teamIncidentsParamsSchema>>(req, 'params')
   const query = getValidated<Infer<typeof listIncidentsQuerySchema>>(req, 'query')
-  const result = await incidentsService.listIncidents(params.teamId, query)
+  const result = await incidentsService.listIncidents(params.teamId, query, req.currentUser!.id)
   res.status(200).json(result)
 }
 
@@ -38,6 +39,19 @@ export async function changeStatus(req: Request, res: Response) {
     params.teamId,
     params.id,
     body.status,
+    req.currentUser!.id,
+  )
+  broadcastIncidentUpdate(params.id)
+  res.status(200).json(incident)
+}
+
+export async function changeSeverity(req: Request, res: Response) {
+  const params = getValidated<Infer<typeof incidentIdParamsSchema>>(req, 'params')
+  const body = getValidated<Infer<typeof changeSeveritySchema>>(req, 'body')
+  const incident = await incidentsService.changeIncidentSeverity(
+    params.teamId,
+    params.id,
+    body.severity,
     req.currentUser!.id,
   )
   broadcastIncidentUpdate(params.id)
