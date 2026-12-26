@@ -84,3 +84,15 @@ before running:
 cd server
 npm test
 ```
+
+There's also an end-to-end suite covering real-time updates across two
+browser windows (comment/role-claim/delete propagation, and reconnect
+catch-up after a dropped connection). It starts the client and server
+for you, so just make sure your local Postgres (and `server/.env`) are
+set up first:
+
+```
+cd e2e
+npm install
+npm test
+```
