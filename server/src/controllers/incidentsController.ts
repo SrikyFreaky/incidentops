@@ -1,5 +1,6 @@
 import type { Request, Response } from 'express'
 import { getValidated } from '../middleware/validate'
+import { broadcastIncidentUpdate } from '../realtime/incidentStream'
 import * as incidentsService from '../services/incidentsService'
 import type {
   changeStatusSchema,
@@ -39,6 +40,7 @@ export async function changeStatus(req: Request, res: Response) {
     body.status,
     req.currentUser!.id,
   )
+  broadcastIncidentUpdate(params.id)
   res.status(200).json(incident)
 }
 

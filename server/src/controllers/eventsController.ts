@@ -1,5 +1,6 @@
 import type { Request, Response } from 'express'
 import { getValidated } from '../middleware/validate'
+import { broadcastIncidentUpdate } from '../realtime/incidentStream'
 import * as eventsService from '../services/eventsService'
 import type { incidentIdParamsSchema } from '../schemas/incident'
 import type { createCommentSchema } from '../schemas/event'
@@ -26,6 +27,11 @@ export async function createComment(req: Request, res: Response) {
     body.message,
     body.idempotencyKey,
   )
+
+  // No need to broadcast a replay — nothing actually changed for anyone
+  // else watching, it's just confirming the original post to the same
+  // client that sent it twice.
+  if (!result.replayed) broadcastIncidentUpdate(params.id)
 
   res.status(result.replayed ? 200 : 201).json(result.event)
 }
