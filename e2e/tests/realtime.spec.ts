@@ -43,10 +43,18 @@ test('comment, role claim, and delete all propagate live to a second window', as
   await page.click('button[type=submit]:has-text("Post comment")')
   await expect(pageB.getByText('Posted from window A')).toBeVisible({ timeout: 10_000 })
 
-  // Role claim in A appears in B.
+  // Role claim in A appears in B. Both pages are the SAME signed-in user
+  // (one shared browser context) — asserting on the "Release" button
+  // specifically, not on the word "claimed", since "unclaimed" contains
+  // "claimed" as a substring and Playwright's text matching is substring
+  // by default. An earlier version of this test used `getByText('claimed')`
+  // here and passed even when nothing had actually propagated, because
+  // "unclaimed" satisfied it trivially — caught via a live production
+  // smoke test where the screenshot showed the role still unclaimed
+  // despite the assertion reporting success.
   await page.locator('li', { hasText: 'commander' }).getByRole('button', { name: 'Claim' }).click()
   await expect(
-    pageB.locator('li', { hasText: 'commander' }).getByText('claimed'),
+    pageB.locator('li', { hasText: 'commander' }).getByRole('button', { name: 'Release' }),
   ).toBeVisible({ timeout: 10_000 })
 
   // Deleting the incident in A (back on the list view) bounces B back to
