@@ -4,7 +4,7 @@ import { commentSchema } from '../schemas/comment'
 import type { CommentFormValues } from '../schemas/comment'
 
 interface CommentFormProps {
-  onSubmit: (message: string) => void
+  onSubmit: (message: string) => Promise<void>
   isSubmitting: boolean
   submitError: string | null
 }
@@ -20,9 +20,14 @@ export function CommentForm({ onSubmit, isSubmitting, submitError }: CommentForm
     defaultValues: { message: '' },
   })
 
-  function submit(values: CommentFormValues) {
-    onSubmit(values.message)
-    reset()
+  async function submit(values: CommentFormValues) {
+    try {
+      await onSubmit(values.message)
+      reset()
+    } catch {
+      // Leave the typed message in place — clearing it here would lose
+      // what the user wrote on a failed post, forcing them to retype it.
+    }
   }
 
   return (

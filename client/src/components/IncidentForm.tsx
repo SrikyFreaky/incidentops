@@ -7,7 +7,7 @@ import type { Severity } from '../types'
 const SEVERITIES: Severity[] = ['low', 'medium', 'high', 'critical']
 
 interface IncidentFormProps {
-  onSubmit: (values: NewIncidentFormValues) => void
+  onSubmit: (values: NewIncidentFormValues) => Promise<void>
   isSubmitting: boolean
   submitError: string | null
 }
@@ -23,9 +23,15 @@ export function IncidentForm({ onSubmit, isSubmitting, submitError }: IncidentFo
     defaultValues: { title: '', description: '', severity: 'medium' },
   })
 
-  function submit(values: NewIncidentFormValues) {
-    onSubmit(values)
-    reset()
+  async function submit(values: NewIncidentFormValues) {
+    try {
+      await onSubmit(values)
+      reset()
+    } catch {
+      // Leave the form filled in on failure (including after the
+      // optimistic insert is rolled back) instead of discarding what the
+      // user typed.
+    }
   }
 
   return (

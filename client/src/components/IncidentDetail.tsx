@@ -38,11 +38,9 @@ export function IncidentDetail({ teamId, incident, isTeamAdmin, onBack }: Incide
   // instead of creating a duplicate.
   const [idempotencyKey, setIdempotencyKey] = useState(() => crypto.randomUUID())
 
-  function handleSubmit(message: string) {
-    postComment.mutate(
-      { message, idempotencyKey },
-      { onSuccess: () => setIdempotencyKey(crypto.randomUUID()) },
-    )
+  async function handleSubmit(message: string) {
+    await postComment.mutateAsync({ message, idempotencyKey })
+    setIdempotencyKey(crypto.randomUUID())
   }
 
   return (

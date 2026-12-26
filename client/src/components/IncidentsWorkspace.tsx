@@ -94,7 +94,9 @@ export function IncidentsWorkspace({ teamId, onSwitchTeam }: IncidentsWorkspaceP
       <section>
         <h2>Report an incident</h2>
         <IncidentForm
-          onSubmit={(values) => createIncident.mutate(values)}
+          onSubmit={async (values) => {
+            await createIncident.mutateAsync(values)
+          }}
           isSubmitting={createIncident.isPending}
           submitError={createIncident.isError ? createIncident.error.message : null}
         />
