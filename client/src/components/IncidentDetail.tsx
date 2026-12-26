@@ -8,6 +8,7 @@ import type { Incident, IncidentEvent } from '../types'
 interface IncidentDetailProps {
   teamId: string
   incident: Incident
+  isTeamAdmin: boolean
   onBack: () => void
 }
 
@@ -26,7 +27,7 @@ function eventLabel(event: IncidentEvent): string {
   }
 }
 
-export function IncidentDetail({ teamId, incident, onBack }: IncidentDetailProps) {
+export function IncidentDetail({ teamId, incident, isTeamAdmin, onBack }: IncidentDetailProps) {
   useIncidentStream(teamId, incident.id)
   const { data, status } = useEventsList(teamId, incident.id)
   const postComment = usePostComment(teamId, incident.id)
@@ -57,7 +58,7 @@ export function IncidentDetail({ teamId, incident, onBack }: IncidentDetailProps
       </p>
       {incident.description && <p>{incident.description}</p>}
 
-      <RoleClaims teamId={teamId} incidentId={incident.id} />
+      <RoleClaims teamId={teamId} incidentId={incident.id} isTeamAdmin={isTeamAdmin} />
 
       <h3>Timeline</h3>
       {status === 'pending' && <p role="status">Loading timeline…</p>}

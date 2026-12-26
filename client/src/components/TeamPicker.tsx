@@ -53,8 +53,9 @@ export function TeamPicker({ onSelect }: TeamPickerProps) {
         <label htmlFor="team-name">New team name</label>
         <input id="team-name" {...register('name')} />
         {errors.name && <p role="alert">{errors.name.message}</p>}
+        {createTeam.isError && <p role="alert">{createTeam.error.message}</p>}
         <button type="submit" disabled={createTeam.isPending}>
-          Create team
+          {createTeam.isPending ? 'Creating…' : 'Create team'}
         </button>
       </form>
     </div>

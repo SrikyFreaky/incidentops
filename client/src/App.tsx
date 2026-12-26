@@ -2,13 +2,14 @@ import { useState } from 'react'
 import { AuthForm } from './components/AuthForm'
 import { IncidentsWorkspace } from './components/IncidentsWorkspace'
 import { TeamPicker } from './components/TeamPicker'
+import { ApiRequestError } from './api/httpClient'
 import { useCurrentUser, useLogout } from './hooks/useAuth'
 import './App.css'
 
 const SELECTED_TEAM_STORAGE_KEY = 'incidentops.selectedTeamId'
 
 function App() {
-  const { data: currentUser, status } = useCurrentUser()
+  const { data: currentUser, status, error, refetch } = useCurrentUser()
   const logout = useLogout()
   const [selectedTeamId, setSelectedTeamId] = useState<string | null>(() =>
     localStorage.getItem(SELECTED_TEAM_STORAGE_KEY),
@@ -29,6 +30,22 @@ function App() {
 
   if (status === 'pending') {
     return <p role="status">Loading…</p>
+  }
+
+  // A 401 means "not signed in" — show the login screen. Any other error
+  // (network down, server error) is a different situation entirely and
+  // was previously indistinguishable from "not signed in," which would
+  // show a login form during a real outage with no indication anything
+  // was wrong.
+  if (status === 'error' && !(error instanceof ApiRequestError && error.status === 401)) {
+    return (
+      <main>
+        <p role="alert">Couldn't reach the server. Check your connection and try again.</p>
+        <button type="button" onClick={() => refetch()}>
+          Retry
+        </button>
+      </main>
+    )
   }
 
   if (!currentUser) {

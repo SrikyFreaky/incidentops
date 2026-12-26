@@ -10,6 +10,7 @@ import {
   useIncidentsList,
   useRemoveIncident,
 } from '../hooks/useIncidentsQuery'
+import { useTeamsList } from '../hooks/useTeams'
 import type { IncidentStatus, Severity } from '../types'
 
 interface IncidentsWorkspaceProps {
@@ -47,6 +48,8 @@ export function IncidentsWorkspace({ teamId, onSwitchTeam }: IncidentsWorkspaceP
   const createIncident = useCreateIncident(teamId, filters)
   const changeStatus = useChangeIncidentStatus(teamId, filters)
   const removeIncident = useRemoveIncident(teamId, filters)
+  const teamsQuery = useTeamsList()
+  const isTeamAdmin = teamsQuery.data?.items.some((team) => team.id === teamId && team.role === 'ADMIN') ?? false
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search)
@@ -74,6 +77,7 @@ export function IncidentsWorkspace({ teamId, onSwitchTeam }: IncidentsWorkspaceP
         <IncidentDetail
           teamId={teamId}
           incident={viewingIncident}
+          isTeamAdmin={isTeamAdmin}
           onBack={() => setViewingIncidentId(null)}
         />
       </main>

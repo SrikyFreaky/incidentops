@@ -8,9 +8,10 @@ const ROLES: IncidentRoleName[] = ['commander', 'responder', 'observer']
 interface RoleClaimsProps {
   teamId: string
   incidentId: string
+  isTeamAdmin: boolean
 }
 
-export function RoleClaims({ teamId, incidentId }: RoleClaimsProps) {
+export function RoleClaims({ teamId, incidentId, isTeamAdmin }: RoleClaimsProps) {
   const { data: currentUser } = useCurrentUser()
   const rolesQuery = useRoleClaimsList(teamId, incidentId)
   const claimRole = useClaimRole(teamId, incidentId)
@@ -53,6 +54,11 @@ export function RoleClaims({ teamId, incidentId }: RoleClaimsProps) {
           const claim = findClaim(role)
           const isMine = claim?.userId === currentUser?.id
           const isRowPending = pendingRole === role
+          // Only the owner or a team admin can release a claimed role —
+          // showing the button to anyone else would just produce a
+          // guaranteed 403 on click, so it's left out rather than shown
+          // and immediately failing.
+          const canRelease = claim && (isMine || isTeamAdmin)
 
           return (
             <li key={role}>
@@ -63,7 +69,7 @@ export function RoleClaims({ teamId, incidentId }: RoleClaimsProps) {
                   {isRowPending ? 'Claiming…' : 'Claim'}
                 </button>
               )}
-              {claim && (
+              {canRelease && (
                 <button type="button" onClick={() => handleRelease(role)} disabled={isRowPending}>
                   {isRowPending ? 'Releasing…' : 'Release'}
                 </button>
