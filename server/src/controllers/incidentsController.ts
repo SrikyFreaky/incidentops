@@ -47,5 +47,12 @@ export async function changeStatus(req: Request, res: Response) {
 export async function remove(req: Request, res: Response) {
   const params = getValidated<Infer<typeof incidentIdParamsSchema>>(req, 'params')
   await incidentsService.removeIncident(params.teamId, params.id)
+  // Anyone else watching this incident's stream needs to know it's gone
+  // too — without this, a second window stays open on a detail view for
+  // an incident that no longer exists until something else happens to
+  // trigger a refetch. The subsequent refetch 404s on events/roles and
+  // the incidents-list refetch (also triggered by the signal) removes it
+  // from the list, which is what actually bounces the other window back.
+  broadcastIncidentUpdate(params.id)
   res.status(204).send()
 }
