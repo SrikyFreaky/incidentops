@@ -2,6 +2,7 @@ import { Router } from 'express'
 import * as eventsController from '../controllers/eventsController'
 import * as incidentsController from '../controllers/incidentsController'
 import * as rolesController from '../controllers/rolesController'
+import * as streamController from '../controllers/streamController'
 import { requireAuth, requireRole, requireTeamMembership } from '../middleware/auth'
 import { validate } from '../middleware/validate'
 import { createCommentSchema } from '../schemas/event'
@@ -85,4 +86,10 @@ incidentsRouter.post(
   '/:id/roles/:role/release',
   validate('params', roleClaimParamsSchema),
   rolesController.release,
+)
+
+incidentsRouter.get(
+  '/:id/stream',
+  validate('params', incidentIdParamsSchema),
+  streamController.stream,
 )
