@@ -479,3 +479,201 @@ describe('incident timeline events', () => {
     expect(conflict.status).toBe(409)
   })
 })
+
+describe('incident role claiming', () => {
+  it('claims a role and shows it in the active roles list', async () => {
+    const agent = request.agent(app)
+    await signUpAndLogIn(agent)
+    const teamId = await createTeamAs(agent)
+    const created = await agent
+      .post(`/api/v1/teams/${teamId}/incidents`)
+      .send({ title: 'Role claim test', description: '', severity: 'low' })
+    const incidentId = created.body.id
+
+    const res = await agent.post(`/api/v1/teams/${teamId}/incidents/${incidentId}/roles/commander/claim`)
+    expect(res.status).toBe(201)
+    expect(res.body.role).toBe('commander')
+
+    const list = await agent.get(`/api/v1/teams/${teamId}/incidents/${incidentId}/roles`)
+    expect(list.body.items).toHaveLength(1)
+    expect(list.body.items[0].role).toBe('commander')
+  })
+
+  it('rejects a duplicate claim from a different user with 409', async () => {
+    const owner = request.agent(app)
+    await signUpAndLogIn(owner)
+    const teamId = await createTeamAs(owner)
+    const created = await owner
+      .post(`/api/v1/teams/${teamId}/incidents`)
+      .send({ title: 'Duplicate claim test', description: '', severity: 'low' })
+    const incidentId = created.body.id
+    await owner.post(`/api/v1/teams/${teamId}/incidents/${incidentId}/roles/commander/claim`)
+
+    const member = request.agent(app)
+    const memberEmail = await signUpAndLogIn(member)
+    await addMemberDirectly(teamId, memberEmail)
+
+    const res = await member.post(`/api/v1/teams/${teamId}/incidents/${incidentId}/roles/commander/claim`)
+    expect(res.status).toBe(409)
+  })
+
+  it('treats re-claiming your own already-held role as a no-op, not an error', async () => {
+    const agent = request.agent(app)
+    await signUpAndLogIn(agent)
+    const teamId = await createTeamAs(agent)
+    const created = await agent
+      .post(`/api/v1/teams/${teamId}/incidents`)
+      .send({ title: 'Re-claim test', description: '', severity: 'low' })
+    const incidentId = created.body.id
+
+    const first = await agent.post(`/api/v1/teams/${teamId}/incidents/${incidentId}/roles/commander/claim`)
+    expect(first.status).toBe(201)
+
+    const again = await agent.post(`/api/v1/teams/${teamId}/incidents/${incidentId}/roles/commander/claim`)
+    expect(again.status).toBe(200)
+
+    const list = await agent.get(`/api/v1/teams/${teamId}/incidents/${incidentId}/roles`)
+    expect(list.body.items).toHaveLength(1)
+  })
+
+  it('lets exactly one of two simultaneous claims win', async () => {
+    const owner = request.agent(app)
+    await signUpAndLogIn(owner)
+    const teamId = await createTeamAs(owner)
+    const created = await owner
+      .post(`/api/v1/teams/${teamId}/incidents`)
+      .send({ title: 'Concurrent claim test', description: '', severity: 'low' })
+    const incidentId = created.body.id
+
+    const member = request.agent(app)
+    const memberEmail = await signUpAndLogIn(member)
+    await addMemberDirectly(teamId, memberEmail)
+
+    const [a, b] = await Promise.all([
+      owner.post(`/api/v1/teams/${teamId}/incidents/${incidentId}/roles/responder/claim`),
+      member.post(`/api/v1/teams/${teamId}/incidents/${incidentId}/roles/responder/claim`),
+    ])
+
+    const statuses = [a.status, b.status].sort()
+    expect(statuses).toEqual([201, 409])
+
+    const list = await owner.get(`/api/v1/teams/${teamId}/incidents/${incidentId}/roles`)
+    expect(list.body.items.filter((c: { role: string }) => c.role === 'responder')).toHaveLength(1)
+  })
+
+  it('frees the role on release, letting someone else claim it', async () => {
+    const agent = request.agent(app)
+    await signUpAndLogIn(agent)
+    const teamId = await createTeamAs(agent)
+    const created = await agent
+      .post(`/api/v1/teams/${teamId}/incidents`)
+      .send({ title: 'Release test', description: '', severity: 'low' })
+    const incidentId = created.body.id
+
+    await agent.post(`/api/v1/teams/${teamId}/incidents/${incidentId}/roles/observer/claim`)
+    const release = await agent.post(`/api/v1/teams/${teamId}/incidents/${incidentId}/roles/observer/release`)
+    expect(release.status).toBe(200)
+
+    const reclaim = await agent.post(`/api/v1/teams/${teamId}/incidents/${incidentId}/roles/observer/claim`)
+    expect(reclaim.status).toBe(201)
+  })
+
+  it('returns 404 releasing a role nobody holds', async () => {
+    const agent = request.agent(app)
+    await signUpAndLogIn(agent)
+    const teamId = await createTeamAs(agent)
+    const created = await agent
+      .post(`/api/v1/teams/${teamId}/incidents`)
+      .send({ title: 'Release nothing test', description: '', severity: 'low' })
+    const incidentId = created.body.id
+
+    const res = await agent.post(`/api/v1/teams/${teamId}/incidents/${incidentId}/roles/observer/release`)
+    expect(res.status).toBe(404)
+  })
+
+  it('rejects a non-owner, non-admin trying to release someone else\'s role', async () => {
+    const admin = request.agent(app)
+    await signUpAndLogIn(admin)
+    const teamId = await createTeamAs(admin)
+    const created = await admin
+      .post(`/api/v1/teams/${teamId}/incidents`)
+      .send({ title: 'Release permission test', description: '', severity: 'low' })
+    const incidentId = created.body.id
+    await admin.post(`/api/v1/teams/${teamId}/incidents/${incidentId}/roles/commander/claim`)
+
+    const member = request.agent(app)
+    const memberEmail = await signUpAndLogIn(member)
+    await addMemberDirectly(teamId, memberEmail)
+
+    const res = await member.post(`/api/v1/teams/${teamId}/incidents/${incidentId}/roles/commander/release`)
+    expect(res.status).toBe(403)
+  })
+
+  it('lets a team ADMIN release a role held by someone else', async () => {
+    const admin = request.agent(app)
+    await signUpAndLogIn(admin)
+    const teamId = await createTeamAs(admin)
+    const created = await admin
+      .post(`/api/v1/teams/${teamId}/incidents`)
+      .send({ title: 'Admin release test', description: '', severity: 'low' })
+    const incidentId = created.body.id
+
+    const member = request.agent(app)
+    const memberEmail = await signUpAndLogIn(member)
+    await addMemberDirectly(teamId, memberEmail)
+    await member.post(`/api/v1/teams/${teamId}/incidents/${incidentId}/roles/commander/claim`)
+
+    const res = await admin.post(`/api/v1/teams/${teamId}/incidents/${incidentId}/roles/commander/release`)
+    expect(res.status).toBe(200)
+  })
+
+  it('records claim and release on the incident timeline', async () => {
+    const agent = request.agent(app)
+    await signUpAndLogIn(agent)
+    const teamId = await createTeamAs(agent)
+    const created = await agent
+      .post(`/api/v1/teams/${teamId}/incidents`)
+      .send({ title: 'Timeline integration test', description: '', severity: 'low' })
+    const incidentId = created.body.id
+
+    await agent.post(`/api/v1/teams/${teamId}/incidents/${incidentId}/roles/commander/claim`)
+    await agent.post(`/api/v1/teams/${teamId}/incidents/${incidentId}/roles/commander/release`)
+
+    const events = await agent.get(`/api/v1/teams/${teamId}/incidents/${incidentId}/events`)
+    const types = events.body.items.map((e: { type: string }) => e.type)
+    expect(types).toEqual(['created', 'role_claimed', 'role_released'])
+  })
+
+  it('rejects a non-member with 403', async () => {
+    const owner = request.agent(app)
+    await signUpAndLogIn(owner)
+    const teamId = await createTeamAs(owner)
+    const created = await owner
+      .post(`/api/v1/teams/${teamId}/incidents`)
+      .send({ title: 'Role non-member test', description: '', severity: 'low' })
+
+    const outsider = request.agent(app)
+    await signUpAndLogIn(outsider)
+
+    const res = await outsider.post(`/api/v1/teams/${teamId}/incidents/${created.body.id}/roles/observer/claim`)
+    expect(res.status).toBe(403)
+  })
+
+  it('returns 404 for an incident in a different team, even for a real member elsewhere', async () => {
+    const owner = request.agent(app)
+    await signUpAndLogIn(owner)
+    const ownerTeamId = await createTeamAs(owner, 'Owner Team')
+    const created = await owner
+      .post(`/api/v1/teams/${ownerTeamId}/incidents`)
+      .send({ title: 'Role cross-team test', description: '', severity: 'low' })
+
+    const other = request.agent(app)
+    await signUpAndLogIn(other)
+    const otherTeamId = await createTeamAs(other, 'Other Team')
+
+    const res = await other.post(
+      `/api/v1/teams/${otherTeamId}/incidents/${created.body.id}/roles/observer/claim`,
+    )
+    expect(res.status).toBe(404)
+  })
+})
