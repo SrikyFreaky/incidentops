@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { CommentForm } from './CommentForm'
 import { RoleClaims } from './RoleClaims'
 import { useEventsList, usePostComment } from '../hooks/useEvents'
+import { useIncidentStream } from '../hooks/useIncidentStream'
 import type { Incident, IncidentEvent } from '../types'
 
 interface IncidentDetailProps {
@@ -26,6 +27,7 @@ function eventLabel(event: IncidentEvent): string {
 }
 
 export function IncidentDetail({ teamId, incident, onBack }: IncidentDetailProps) {
+  useIncidentStream(teamId, incident.id)
   const { data, status } = useEventsList(teamId, incident.id)
   const postComment = usePostComment(teamId, incident.id)
 
