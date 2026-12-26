@@ -1,27 +1,72 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { IncidentDetail } from './IncidentDetail'
+import { IncidentFilters } from './IncidentFilters'
 import { IncidentForm } from './IncidentForm'
 import { IncidentList } from './IncidentList'
 import {
+  dedupeIncidentsById,
   useChangeIncidentStatus,
   useCreateIncident,
   useIncidentsList,
   useRemoveIncident,
 } from '../hooks/useIncidentsQuery'
+import type { IncidentStatus, Severity } from '../types'
 
 interface IncidentsWorkspaceProps {
   teamId: string
   onSwitchTeam: () => void
 }
 
-export function IncidentsWorkspace({ teamId, onSwitchTeam }: IncidentsWorkspaceProps) {
-  const { data, status } = useIncidentsList(teamId)
-  const createIncident = useCreateIncident(teamId)
-  const changeStatus = useChangeIncidentStatus(teamId)
-  const removeIncident = useRemoveIncident(teamId)
-  const [viewingIncidentId, setViewingIncidentId] = useState<string | null>(null)
+function readFilterParam<T extends string>(name: string, allowed: readonly T[]): T | 'all' {
+  const value = new URLSearchParams(window.location.search).get(name)
+  return (allowed as readonly string[]).includes(value ?? '') ? (value as T) : 'all'
+}
 
-  const viewingIncident = data?.items.find((incident) => incident.id === viewingIncidentId)
+const STATUS_VALUES: IncidentStatus[] = ['open', 'investigating', 'resolved']
+const SEVERITY_VALUES: Severity[] = ['low', 'medium', 'high', 'critical']
+
+export function IncidentsWorkspace({ teamId, onSwitchTeam }: IncidentsWorkspaceProps) {
+  const [viewingIncidentId, setViewingIncidentId] = useState<string | null>(null)
+  const [statusFilter, setStatusFilter] = useState<IncidentStatus | 'all'>(() =>
+    readFilterParam('status', STATUS_VALUES),
+  )
+  const [severityFilter, setSeverityFilter] = useState<Severity | 'all'>(() =>
+    readFilterParam('severity', SEVERITY_VALUES),
+  )
+  const filters = { status: statusFilter, severity: severityFilter }
+
+  const incidentsQuery = useIncidentsList(teamId, filters)
+  const {
+    data,
+    status,
+    hasNextPage,
+    isFetchingNextPage,
+    isFetchNextPageError,
+  } = incidentsQuery
+  const fetchNextPage = () => incidentsQuery.fetchNextPage()
+  const createIncident = useCreateIncident(teamId, filters)
+  const changeStatus = useChangeIncidentStatus(teamId, filters)
+  const removeIncident = useRemoveIncident(teamId, filters)
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search)
+    if (statusFilter === 'all') {
+      params.delete('status')
+    } else {
+      params.set('status', statusFilter)
+    }
+    if (severityFilter === 'all') {
+      params.delete('severity')
+    } else {
+      params.set('severity', severityFilter)
+    }
+    const query = params.toString()
+    const nextUrl = `${window.location.pathname}${query ? `?${query}` : ''}`
+    window.history.replaceState(null, '', nextUrl)
+  }, [statusFilter, severityFilter])
+
+  const allItems = dedupeIncidentsById(data?.pages.flatMap((page) => page.items) ?? [])
+  const viewingIncident = allItems.find((incident) => incident.id === viewingIncidentId)
 
   if (viewingIncident) {
     return (
@@ -56,12 +101,61 @@ export function IncidentsWorkspace({ teamId, onSwitchTeam }: IncidentsWorkspaceP
         {status === 'pending' && <p role="status">Loading incidents…</p>}
         {status === 'error' && <p role="alert">Couldn't load incidents. Try refreshing.</p>}
         {status === 'success' && (
-          <IncidentList
-            incidents={data.items}
-            onStatusChange={(id, nextStatus) => changeStatus.mutate({ id, status: nextStatus })}
-            onRemove={(id) => removeIncident.mutate(id)}
-            onView={(id) => setViewingIncidentId(id)}
-          />
+          <>
+            <IncidentFilters
+              status={statusFilter}
+              severity={severityFilter}
+              onStatusChange={setStatusFilter}
+              onSeverityChange={setSeverityFilter}
+            />
+            <IncidentList
+              incidents={allItems}
+              onStatusChange={(id, nextStatus) => changeStatus.mutate({ id, status: nextStatus })}
+              onRemove={(id) => removeIncident.mutate(id)}
+              onView={(id) => setViewingIncidentId(id)}
+              emptyMessage={
+                allItems.length === 0 && !hasNextPage
+                  ? statusFilter === 'all' && severityFilter === 'all'
+                    ? 'No incidents reported. Things are quiet.'
+                    : 'No incidents match the selected filters.'
+                  : undefined
+              }
+            />
+            {allItems.length > 0 && (
+              <div>
+                {hasNextPage ? (
+                  <button
+                    type="button"
+                    disabled={isFetchingNextPage}
+                    onClick={() => fetchNextPage()}
+                  >
+                    {isFetchingNextPage ? 'Loading more…' : 'Load more'}
+                  </button>
+                ) : (
+                  <p role="status">All incidents loaded.</p>
+                )}
+                {isFetchNextPageError && (
+                  <p role="alert">
+                    Couldn't load more incidents.{' '}
+                    <button type="button" onClick={() => fetchNextPage()}>
+                      Retry
+                    </button>
+                  </p>
+                )}
+              </div>
+            )}
+            {(statusFilter !== 'all' || severityFilter !== 'all') && allItems.length === 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setStatusFilter('all')
+                  setSeverityFilter('all')
+                }}
+              >
+                Clear filters
+              </button>
+            )}
+          </>
         )}
       </section>
     </main>

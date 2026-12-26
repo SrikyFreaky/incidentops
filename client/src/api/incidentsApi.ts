@@ -1,13 +1,35 @@
 import { apiFetch } from './httpClient'
-import type { Incident, IncidentStatus, NewIncidentInput } from '../types'
+import type { Incident, IncidentStatus, NewIncidentInput, Severity } from '../types'
 
 export interface ListIncidentsResult {
   items: Incident[]
   nextCursor: string | null
 }
 
-export function fetchIncidents(teamId: string): Promise<ListIncidentsResult> {
-  return apiFetch<ListIncidentsResult>(`/api/v1/teams/${teamId}/incidents`)
+export interface IncidentFilters {
+  status: IncidentStatus | 'all'
+  severity: Severity | 'all'
+}
+
+export function fetchIncidents(
+  teamId: string,
+  filters: IncidentFilters,
+  cursor?: string,
+): Promise<ListIncidentsResult> {
+  const params = new URLSearchParams()
+  if (filters.status !== 'all') {
+    params.set('status', filters.status)
+  }
+  if (filters.severity !== 'all') {
+    params.set('severity', filters.severity)
+  }
+  if (cursor) {
+    params.set('cursor', cursor)
+  }
+  const query = params.toString()
+  return apiFetch<ListIncidentsResult>(
+    `/api/v1/teams/${teamId}/incidents${query ? `?${query}` : ''}`,
+  )
 }
 
 export function createIncident(teamId: string, input: NewIncidentInput): Promise<Incident> {

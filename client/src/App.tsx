@@ -22,6 +22,9 @@ function App() {
   function switchTeam() {
     localStorage.removeItem(SELECTED_TEAM_STORAGE_KEY)
     setSelectedTeamId(null)
+    // Clear filter params so the next team's workspace doesn't pick up this
+    // team's leftover filter state from the URL on mount.
+    window.history.replaceState(null, '', window.location.pathname)
   }
 
   if (status === 'pending') {

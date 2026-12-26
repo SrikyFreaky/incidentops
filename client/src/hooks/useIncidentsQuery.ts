@@ -1,47 +1,86 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useInfiniteQuery, useMutation, useQueryClient, type InfiniteData } from '@tanstack/react-query'
 import {
   createIncident,
   fetchIncidents,
   removeIncident,
   updateIncidentStatus,
+  type IncidentFilters,
   type ListIncidentsResult,
 } from '../api/incidentsApi'
 import type { Incident, IncidentStatus, NewIncidentInput } from '../types'
 
-function incidentsQueryKey(teamId: string) {
+type IncidentPages = InfiniteData<ListIncidentsResult, string | undefined>
+
+function incidentsQueryKey(teamId: string, filters: IncidentFilters) {
+  return ['incidents', teamId, filters.status, filters.severity] as const
+}
+
+// Broader than incidentsQueryKey — matches every filter combination cached
+// for this team, so a mutation's effects (e.g. a status change that moves
+// an incident out of one filtered view and into another) get picked up by
+// all of them on refetch, not just the view that triggered it.
+function incidentsQueryKeyPrefix(teamId: string) {
   return ['incidents', teamId] as const
 }
 
-export function useIncidentsList(teamId: string) {
-  return useQuery({
-    queryKey: incidentsQueryKey(teamId),
-    queryFn: () => fetchIncidents(teamId),
+export function dedupeIncidentsById(incidents: Incident[]): Incident[] {
+  const seen = new Set<string>()
+  const result: Incident[] = []
+  for (const incident of incidents) {
+    if (!seen.has(incident.id)) {
+      seen.add(incident.id)
+      result.push(incident)
+    }
+  }
+  return result
+}
+
+export function useIncidentsList(teamId: string, filters: IncidentFilters) {
+  return useInfiniteQuery({
+    queryKey: incidentsQueryKey(teamId, filters),
+    queryFn: ({ pageParam }) => fetchIncidents(teamId, filters, pageParam),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
   })
 }
 
-export function useCreateIncident(teamId: string) {
+export function useCreateIncident(teamId: string, filters: IncidentFilters) {
   const queryClient = useQueryClient()
-  const queryKey = incidentsQueryKey(teamId)
+  const queryKey = incidentsQueryKey(teamId, filters)
 
   return useMutation({
     mutationFn: (input: NewIncidentInput) => createIncident(teamId, input),
     onMutate: async (input: NewIncidentInput) => {
       await queryClient.cancelQueries({ queryKey })
-      const previous = queryClient.getQueryData<ListIncidentsResult>(queryKey)
+      const previous = queryClient.getQueryData<IncidentPages>(queryKey)
 
-      const optimisticIncident: Incident = {
-        id: `optimistic-${crypto.randomUUID()}`,
-        title: input.title,
-        description: input.description,
-        severity: input.severity,
-        status: 'open',
-        createdAt: new Date().toISOString(),
-        resolvedAt: null,
+      // A freshly created incident is always status "open" — only insert
+      // it into the currently active filtered view if it would actually
+      // match; otherwise leave this cache alone and let the post-success
+      // invalidation (which refetches every filter combination) handle it.
+      const matchesActiveFilter =
+        (filters.status === 'all' || filters.status === 'open') &&
+        (filters.severity === 'all' || filters.severity === input.severity)
+
+      if (matchesActiveFilter && previous) {
+        const optimisticIncident: Incident = {
+          id: `optimistic-${crypto.randomUUID()}`,
+          title: input.title,
+          description: input.description,
+          severity: input.severity,
+          status: 'open',
+          createdAt: new Date().toISOString(),
+          resolvedAt: null,
+        }
+        const [firstPage, ...rest] = previous.pages
+        queryClient.setQueryData<IncidentPages>(queryKey, {
+          ...previous,
+          pages: [
+            { ...firstPage, items: [optimisticIncident, ...firstPage.items] },
+            ...rest,
+          ],
+        })
       }
-      queryClient.setQueryData<ListIncidentsResult>(queryKey, (current) => ({
-        items: [optimisticIncident, ...(current?.items ?? [])],
-        nextCursor: current?.nextCursor ?? null,
-      }))
 
       return { previous }
     },
@@ -51,28 +90,36 @@ export function useCreateIncident(teamId: string) {
       }
     },
     onSettled: () => {
-      queryClient.invalidateQueries({ queryKey })
+      queryClient.invalidateQueries({ queryKey: incidentsQueryKeyPrefix(teamId) })
     },
   })
 }
 
-export function useChangeIncidentStatus(teamId: string) {
+export function useChangeIncidentStatus(teamId: string, filters: IncidentFilters) {
   const queryClient = useQueryClient()
-  const queryKey = incidentsQueryKey(teamId)
+  const queryKey = incidentsQueryKey(teamId, filters)
 
   return useMutation({
     mutationFn: ({ id, status }: { id: string; status: IncidentStatus }) =>
       updateIncidentStatus(teamId, id, status),
     onMutate: async ({ id, status }) => {
       await queryClient.cancelQueries({ queryKey })
-      const previous = queryClient.getQueryData<ListIncidentsResult>(queryKey)
+      const previous = queryClient.getQueryData<IncidentPages>(queryKey)
 
-      queryClient.setQueryData<ListIncidentsResult>(queryKey, (current) => ({
-        items: (current?.items ?? []).map((incident) =>
-          incident.id === id ? { ...incident, status } : incident,
-        ),
-        nextCursor: current?.nextCursor ?? null,
-      }))
+      // Intentionally not removing the incident here even if `status` no
+      // longer matches the active filter — that's left to the real
+      // refetch below, rather than guessed at optimistically.
+      if (previous) {
+        queryClient.setQueryData<IncidentPages>(queryKey, {
+          ...previous,
+          pages: previous.pages.map((page) => ({
+            ...page,
+            items: page.items.map((incident) =>
+              incident.id === id ? { ...incident, status } : incident,
+            ),
+          })),
+        })
+      }
 
       return { previous }
     },
@@ -82,25 +129,30 @@ export function useChangeIncidentStatus(teamId: string) {
       }
     },
     onSettled: () => {
-      queryClient.invalidateQueries({ queryKey })
+      queryClient.invalidateQueries({ queryKey: incidentsQueryKeyPrefix(teamId) })
     },
   })
 }
 
-export function useRemoveIncident(teamId: string) {
+export function useRemoveIncident(teamId: string, filters: IncidentFilters) {
   const queryClient = useQueryClient()
-  const queryKey = incidentsQueryKey(teamId)
+  const queryKey = incidentsQueryKey(teamId, filters)
 
   return useMutation({
     mutationFn: (id: string) => removeIncident(teamId, id),
     onMutate: async (id: string) => {
       await queryClient.cancelQueries({ queryKey })
-      const previous = queryClient.getQueryData<ListIncidentsResult>(queryKey)
+      const previous = queryClient.getQueryData<IncidentPages>(queryKey)
 
-      queryClient.setQueryData<ListIncidentsResult>(queryKey, (current) => ({
-        items: (current?.items ?? []).filter((incident) => incident.id !== id),
-        nextCursor: current?.nextCursor ?? null,
-      }))
+      if (previous) {
+        queryClient.setQueryData<IncidentPages>(queryKey, {
+          ...previous,
+          pages: previous.pages.map((page) => ({
+            ...page,
+            items: page.items.filter((incident) => incident.id !== id),
+          })),
+        })
+      }
 
       return { previous }
     },
@@ -110,7 +162,7 @@ export function useRemoveIncident(teamId: string) {
       }
     },
     onSettled: () => {
-      queryClient.invalidateQueries({ queryKey })
+      queryClient.invalidateQueries({ queryKey: incidentsQueryKeyPrefix(teamId) })
     },
   })
 }

@@ -8,11 +8,18 @@ interface IncidentListProps {
   onStatusChange: (id: string, status: IncidentStatus) => void
   onRemove: (id: string) => void
   onView: (id: string) => void
+  emptyMessage?: string
 }
 
-export function IncidentList({ incidents, onStatusChange, onRemove, onView }: IncidentListProps) {
+export function IncidentList({
+  incidents,
+  onStatusChange,
+  onRemove,
+  onView,
+  emptyMessage = 'No incidents reported. Things are quiet.',
+}: IncidentListProps) {
   if (incidents.length === 0) {
-    return <p role="status">No incidents reported. Things are quiet.</p>
+    return <p role="status">{emptyMessage}</p>
   }
 
   return (
