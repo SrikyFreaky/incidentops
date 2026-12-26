@@ -3,11 +3,12 @@ import {
   createIncident,
   fetchIncidents,
   removeIncident,
+  updateIncidentSeverity,
   updateIncidentStatus,
   type IncidentFilters,
   type ListIncidentsResult,
 } from '../api/incidentsApi'
-import type { Incident, IncidentStatus, NewIncidentInput } from '../types'
+import type { Incident, IncidentStatus, NewIncidentInput, Severity } from '../types'
 
 type IncidentPages = InfiniteData<ListIncidentsResult, string | undefined>
 
@@ -71,6 +72,7 @@ export function useCreateIncident(teamId: string, filters: IncidentFilters) {
           status: 'open',
           createdAt: new Date().toISOString(),
           resolvedAt: null,
+          durationMs: null,
         }
         const [firstPage, ...rest] = previous.pages
         queryClient.setQueryData<IncidentPages>(queryKey, {
@@ -116,6 +118,42 @@ export function useChangeIncidentStatus(teamId: string, filters: IncidentFilters
             ...page,
             items: page.items.map((incident) =>
               incident.id === id ? { ...incident, status } : incident,
+            ),
+          })),
+        })
+      }
+
+      return { previous }
+    },
+    onError: (_error, _variables, context) => {
+      if (context?.previous) {
+        queryClient.setQueryData(queryKey, context.previous)
+      }
+    },
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: incidentsQueryKeyPrefix(teamId) })
+    },
+  })
+}
+
+export function useChangeIncidentSeverity(teamId: string, filters: IncidentFilters) {
+  const queryClient = useQueryClient()
+  const queryKey = incidentsQueryKey(teamId, filters)
+
+  return useMutation({
+    mutationFn: ({ id, severity }: { id: string; severity: Severity }) =>
+      updateIncidentSeverity(teamId, id, severity),
+    onMutate: async ({ id, severity }) => {
+      await queryClient.cancelQueries({ queryKey })
+      const previous = queryClient.getQueryData<IncidentPages>(queryKey)
+
+      if (previous) {
+        queryClient.setQueryData<IncidentPages>(queryKey, {
+          ...previous,
+          pages: previous.pages.map((page) => ({
+            ...page,
+            items: page.items.map((incident) =>
+              incident.id === id ? { ...incident, severity } : incident,
             ),
           })),
         })

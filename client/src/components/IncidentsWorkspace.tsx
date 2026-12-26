@@ -5,6 +5,7 @@ import { IncidentForm } from './IncidentForm'
 import { IncidentList } from './IncidentList'
 import {
   dedupeIncidentsById,
+  useChangeIncidentSeverity,
   useChangeIncidentStatus,
   useCreateIncident,
   useIncidentsList,
@@ -49,6 +50,7 @@ export function IncidentsWorkspace({ teamId, onSwitchTeam }: IncidentsWorkspaceP
   const fetchNextPage = () => incidentsQuery.fetchNextPage()
   const createIncident = useCreateIncident(teamId, filters)
   const changeStatus = useChangeIncidentStatus(teamId, filters)
+  const changeSeverity = useChangeIncidentSeverity(teamId, filters)
   const removeIncident = useRemoveIncident(teamId, filters)
   const teamsQuery = useTeamsList()
   const isTeamAdmin = teamsQuery.data?.items.some((team) => team.id === teamId && team.role === 'ADMIN') ?? false
@@ -91,6 +93,8 @@ export function IncidentsWorkspace({ teamId, onSwitchTeam }: IncidentsWorkspaceP
           incident={viewingIncident}
           isTeamAdmin={isTeamAdmin}
           onBack={() => setViewingIncidentId(null)}
+          onSeverityChange={(severity) => changeSeverity.mutate({ id: viewingIncident.id, severity })}
+          severityChangeError={changeSeverity.isError ? changeSeverity.error.message : null}
         />
       </main>
     )
@@ -130,6 +134,7 @@ export function IncidentsWorkspace({ teamId, onSwitchTeam }: IncidentsWorkspaceP
             />
             <IncidentList
               incidents={allItems}
+              isTeamAdmin={isTeamAdmin}
               onStatusChange={(id, nextStatus) => changeStatus.mutate({ id, status: nextStatus })}
               onRemove={(id) => removeIncident.mutate(id)}
               onView={(id) => setViewingIncidentId(id)}

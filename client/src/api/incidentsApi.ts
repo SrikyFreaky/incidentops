@@ -47,6 +47,17 @@ export function updateIncidentStatus(
   })
 }
 
+export function updateIncidentSeverity(
+  teamId: string,
+  id: string,
+  severity: Severity,
+): Promise<Incident> {
+  return apiFetch<Incident>(`/api/v1/teams/${teamId}/incidents/${id}/severity`, {
+    method: 'PATCH',
+    body: { severity },
+  })
+}
+
 export function removeIncident(teamId: string, id: string): Promise<void> {
   return apiFetch<void>(`/api/v1/teams/${teamId}/incidents/${id}`, { method: 'DELETE' })
 }

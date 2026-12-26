@@ -17,3 +17,10 @@ export function useCreateTeam() {
     onSuccess: () => queryClient.invalidateQueries({ queryKey: teamsQueryKey }),
   })
 }
+
+export function useTeamMembersList(teamId: string) {
+  return useQuery({
+    queryKey: ['teams', teamId, 'members'] as const,
+    queryFn: () => teamsApi.listTeamMembers(teamId),
+  })
+}
