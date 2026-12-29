@@ -3,6 +3,7 @@ import type { Server } from 'node:http'
 import { createApp } from '../app'
 import { prisma } from '../db'
 import { __getSubscriberCountForTests } from '../realtime/incidentStream'
+import { startIncidentListener, stopIncidentListener } from '../realtime/pgListener'
 
 // Supertest buffers the whole response body, which doesn't work for a
 // long-lived SSE stream — these tests run the app on a real listening
@@ -11,6 +12,11 @@ let server: Server
 let baseUrl: string
 
 beforeAll(async () => {
+  // Must be connected before any test posts a comment — a NOTIFY sent
+  // before this LISTEN is established is simply lost, same as it would
+  // be for a real second instance that hadn't finished starting up yet.
+  await startIncidentListener()
+
   const app = createApp()
   server = app.listen(0)
   await new Promise<void>((resolve) => server.once('listening', resolve))
@@ -23,6 +29,7 @@ afterAll(async () => {
   await new Promise<void>((resolve, reject) => {
     server.close((err) => (err ? reject(err) : resolve()))
   })
+  await stopIncidentListener()
   await prisma.$disconnect()
 })
 
@@ -81,11 +88,17 @@ async function createIncident(
   return body.id
 }
 
-function postComment(cookie: string, teamId: string, incidentId: string, message: string) {
+function postComment(
+  cookie: string,
+  teamId: string,
+  incidentId: string,
+  message: string,
+  idempotencyKey?: string,
+) {
   return fetch(`${baseUrl}/api/v1/teams/${teamId}/incidents/${incidentId}/events`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Cookie: cookie },
-    body: JSON.stringify({ message }),
+    body: JSON.stringify({ message, idempotencyKey }),
   })
 }
 
@@ -203,6 +216,37 @@ describe('incident SSE stream', () => {
       await stream.read((buf) => buf.includes('connected'), 3000)
 
       await postComment(owner, teamId, otherIncidentId, 'should not be visible to the other stream')
+
+      const after = await stream.read((buf) => buf.includes('data:'), 1500)
+      expect(after).not.toContain('data:')
+    } finally {
+      await stream.close()
+    }
+  })
+
+  it('does not signal subscribers when a write fails and nothing was actually committed', async () => {
+    const owner = await signUpAndGetCookie()
+    const teamId = await createTeam(owner)
+    const incidentId = await createIncident(owner, teamId)
+    const key = 'conflict-key'
+
+    // Establish a real idempotency key first — not wrapped in the signal
+    // assertion below, since this one is expected to succeed and signal.
+    await postComment(owner, teamId, incidentId, 'original message', key)
+
+    const streamRes = await fetch(`${baseUrl}/api/v1/teams/${teamId}/incidents/${incidentId}/stream`, {
+      headers: { Cookie: owner },
+    })
+    const stream = openStreamReader(streamRes.body!)
+    try {
+      await stream.read((buf) => buf.includes('connected'), 3000)
+
+      // Same idempotency key, different message — the service rejects
+      // this with 409 and creates nothing. If broadcastIncidentUpdate
+      // could ever fire for a write that didn't actually commit, it
+      // would show up here as a spurious signal.
+      const conflictRes = await postComment(owner, teamId, incidentId, 'a different message', key)
+      expect(conflictRes.status).toBe(409)
 
       const after = await stream.read((buf) => buf.includes('data:'), 1500)
       expect(after).not.toContain('data:')
