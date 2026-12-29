@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client'
 import { prisma } from '../db'
 import { ApiError } from '../errors'
 
@@ -60,9 +61,27 @@ export async function listTeamMembers(teamId: string): Promise<TeamMember[]> {
   }))
 }
 
+function isUniqueConstraintViolation(err: unknown): boolean {
+  return err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002'
+}
+
+// Scopes the advisory lock used below to "admin-count changes for this
+// team" specifically, so it doesn't serialize against unrelated locks
+// that might one day use the same per-team hashtext(teamId) key for a
+// different purpose.
+const ADMIN_GUARD_LOCK_NAMESPACE = 'team-admin-guard'
+
 // Adds an existing user (by email) to a team — there's no invite/signup
 // flow, so the target account must already exist. Only a team ADMIN may
 // call this (enforced by the route, not here).
+//
+// Attempts the insert directly rather than checking-then-inserting: a
+// check-then-insert has a race window where two simultaneous adds for
+// the same person could both pass the "not already a member" check and
+// then both try to insert, with the database's own unique constraint
+// being the only thing that actually decides which one wins. Catching
+// that constraint violation and turning it into a clean 409 (same
+// pattern as claimRole's same-role race) avoids a raw 500 on the loser.
 export async function addTeamMember(
   teamId: string,
   email: string,
@@ -73,25 +92,16 @@ export async function addTeamMember(
     throw ApiError.notFound('No account found with that email. They need to sign up first.')
   }
 
-  const existing = await prisma.teamMembership.findUnique({
-    where: { teamId_userId: { teamId, userId: user.id } },
-  })
-  if (existing) {
-    throw ApiError.conflict('That person is already on this team.')
+  try {
+    await prisma.teamMembership.create({ data: { teamId, userId: user.id, role } })
+  } catch (err) {
+    if (isUniqueConstraintViolation(err)) {
+      throw ApiError.conflict('That person is already on this team.')
+    }
+    throw err
   }
 
-  await prisma.teamMembership.create({ data: { teamId, userId: user.id, role } })
   return { id: user.id, email: user.email, displayName: user.displayName, role }
-}
-
-async function assertNotLastAdmin(teamId: string, userId: string) {
-  const adminCount = await prisma.teamMembership.count({ where: { teamId, role: 'ADMIN' } })
-  const membership = await prisma.teamMembership.findUnique({
-    where: { teamId_userId: { teamId, userId } },
-  })
-  if (membership?.role === 'ADMIN' && adminCount <= 1) {
-    throw ApiError.conflict('A team needs at least one admin — promote someone else first.')
-  }
 }
 
 export async function updateMemberRole(
@@ -99,35 +109,97 @@ export async function updateMemberRole(
   userId: string,
   role: 'ADMIN' | 'MEMBER',
 ): Promise<TeamMember> {
-  const membership = await prisma.teamMembership.findUnique({
-    where: { teamId_userId: { teamId, userId } },
-    include: { user: true },
+  return prisma.$transaction(async (tx) => {
+    // Serializes this against every other admin-count-affecting change
+    // for this team (another concurrent demote, or a remove) — without
+    // this, two admins demoting/removing each other at the same moment
+    // could each see "2 admins, safe to demote" before either commits,
+    // and the team ends up with zero.
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${ADMIN_GUARD_LOCK_NAMESPACE}), hashtext(${teamId}))`
+
+    const membership = await tx.teamMembership.findUnique({
+      where: { teamId_userId: { teamId, userId } },
+      include: { user: true },
+    })
+    if (!membership) {
+      throw ApiError.notFound('That person is not on this team.')
+    }
+
+    if (role === 'MEMBER' && membership.role === 'ADMIN') {
+      const adminCount = await tx.teamMembership.count({ where: { teamId, role: 'ADMIN' } })
+      if (adminCount <= 1) {
+        throw ApiError.conflict('A team needs at least one admin — promote someone else first.')
+      }
+    }
+
+    await tx.teamMembership.update({
+      where: { teamId_userId: { teamId, userId } },
+      data: { role },
+    })
+
+    return { id: membership.user.id, email: membership.user.email, displayName: membership.user.displayName, role }
   })
-  if (!membership) {
-    throw ApiError.notFound('That person is not on this team.')
-  }
-
-  if (role === 'MEMBER') {
-    await assertNotLastAdmin(teamId, userId)
-  }
-
-  await prisma.teamMembership.update({
-    where: { teamId_userId: { teamId, userId } },
-    data: { role },
-  })
-
-  return { id: membership.user.id, email: membership.user.email, displayName: membership.user.displayName, role }
 }
 
-export async function removeMember(teamId: string, userId: string): Promise<void> {
-  const membership = await prisma.teamMembership.findUnique({
-    where: { teamId_userId: { teamId, userId } },
+export interface RemoveMemberResult {
+  // Incidents whose role claims were force-released as part of removing
+  // this person — the caller broadcasts a live update for each one
+  // (after this transaction commits, same ordering invariant as every
+  // other write-then-broadcast path in this codebase).
+  affectedIncidentIds: string[]
+}
+
+// Removing someone from a team doesn't just delete the membership row —
+// it leaves two kinds of now-dangling state if nothing else is done:
+// an active commander/responder/observer claim they still "hold" on a
+// team incident, and a follow-up that still lists them as owner. Both
+// are cleaned up in the same transaction as the removal itself, so a
+// removed member is never left looking like they still have a role or
+// an open follow-up on a team they're no longer on.
+export async function removeMember(
+  teamId: string,
+  userId: string,
+  removedByUserId: string,
+): Promise<RemoveMemberResult> {
+  return prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${ADMIN_GUARD_LOCK_NAMESPACE}), hashtext(${teamId}))`
+
+    const membership = await tx.teamMembership.findUnique({
+      where: { teamId_userId: { teamId, userId } },
+    })
+    if (!membership) {
+      throw ApiError.notFound('That person is not on this team.')
+    }
+
+    if (membership.role === 'ADMIN') {
+      const adminCount = await tx.teamMembership.count({ where: { teamId, role: 'ADMIN' } })
+      if (adminCount <= 1) {
+        throw ApiError.conflict('A team needs at least one admin — promote someone else first.')
+      }
+    }
+
+    const activeClaims = await tx.incidentRoleClaim.findMany({
+      where: { userId, releasedAt: null, incident: { teamId } },
+    })
+    for (const claim of activeClaims) {
+      await tx.incidentRoleClaim.update({ where: { id: claim.id }, data: { releasedAt: new Date() } })
+      await tx.incidentEvent.create({
+        data: {
+          incidentId: claim.incidentId,
+          type: 'ROLE_RELEASED',
+          message: `Released ${claim.role.toLowerCase()} (removed from team)`,
+          actorId: removedByUserId,
+        },
+      })
+    }
+
+    await tx.actionItem.updateMany({
+      where: { teamId, ownerId: userId },
+      data: { ownerId: null },
+    })
+
+    await tx.teamMembership.delete({ where: { teamId_userId: { teamId, userId } } })
+
+    return { affectedIncidentIds: activeClaims.map((claim) => claim.incidentId) }
   })
-  if (!membership) {
-    throw ApiError.notFound('That person is not on this team.')
-  }
-
-  await assertNotLastAdmin(teamId, userId)
-
-  await prisma.teamMembership.delete({ where: { teamId_userId: { teamId, userId } } })
 }

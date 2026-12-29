@@ -320,6 +320,81 @@ describe('teams', () => {
     const res = await member.delete(`/api/v1/teams/${teamId}/members/${memberUser.id}`)
     expect(res.status).toBe(403)
   })
+
+  it('rejects adding a duplicate member even under a simulated race, with 409 not 500', async () => {
+    const admin = request.agent(app)
+    await signUpAndLogIn(admin)
+    const teamId = await createTeamAs(admin)
+
+    const toAdd = request.agent(app)
+    const toAddEmail = await signUpAndLogIn(toAdd)
+
+    // Two "simultaneous" adds for the same person — the service no longer
+    // checks-then-inserts, so this exercises the real unique-constraint
+    // path (one add wins, the other must see a clean 409).
+    const [first, second] = await Promise.all([
+      admin.post(`/api/v1/teams/${teamId}/members`).send({ email: toAddEmail }),
+      admin.post(`/api/v1/teams/${teamId}/members`).send({ email: toAddEmail }),
+    ])
+
+    const statuses = [first.status, second.status].sort()
+    expect(statuses).toEqual([201, 409])
+  })
+
+  it('releases active role claims and clears follow-up ownership when a member is removed', async () => {
+    const admin = request.agent(app)
+    await signUpAndLogIn(admin)
+    const teamId = await createTeamAs(admin)
+
+    const member = request.agent(app)
+    const memberEmail = await signUpAndLogIn(member)
+    await addMemberDirectly(teamId, memberEmail)
+    const memberUser = await prisma.user.findUniqueOrThrow({ where: { email: memberEmail } })
+
+    const created = await admin
+      .post(`/api/v1/teams/${teamId}/incidents`)
+      .send({ title: 'Removal cleanup test', description: '', severity: 'low' })
+    const incidentId = created.body.id
+
+    await member.post(`/api/v1/teams/${teamId}/incidents/${incidentId}/roles/commander/claim`)
+    const followUp = await admin
+      .post(`/api/v1/teams/${teamId}/incidents/${incidentId}/action-items`)
+      .send({ title: 'Owned by the removed member', ownerId: memberUser.id })
+
+    const res = await admin.delete(`/api/v1/teams/${teamId}/members/${memberUser.id}`)
+    expect(res.status).toBe(204)
+
+    const roles = await admin.get(`/api/v1/teams/${teamId}/incidents/${incidentId}/roles`)
+    expect(roles.body.items).toHaveLength(0)
+
+    const events = await admin.get(`/api/v1/teams/${teamId}/incidents/${incidentId}/events`)
+    const released = events.body.items.find((e: { type: string }) => e.type === 'role_released')
+    expect(released).toBeTruthy()
+    expect(released.message).toContain('removed from team')
+
+    const actionItem = await prisma.actionItem.findUniqueOrThrow({ where: { id: followUp.body.id } })
+    expect(actionItem.ownerId).toBeNull()
+  })
+
+  it('refuses to demote the last admin even under simulated concurrent demote/remove attempts', async () => {
+    const admin = request.agent(app)
+    await signUpAndLogIn(admin)
+    const teamId = await createTeamAs(admin)
+    const adminMembership = await prisma.teamMembership.findFirstOrThrow({ where: { teamId, role: 'ADMIN' } })
+
+    const [demote, remove] = await Promise.all([
+      admin.patch(`/api/v1/teams/${teamId}/members/${adminMembership.userId}`).send({ role: 'MEMBER' }),
+      admin.delete(`/api/v1/teams/${teamId}/members/${adminMembership.userId}`),
+    ])
+
+    expect(demote.status).toBe(409)
+    expect(remove.status).toBe(409)
+
+    const stillAdmin = await prisma.teamMembership.findUniqueOrThrow({
+      where: { teamId_userId: { teamId, userId: adminMembership.userId } },
+    })
+    expect(stillAdmin.role).toBe('ADMIN')
+  })
 })
 
 describe('incidents (team-scoped)', () => {

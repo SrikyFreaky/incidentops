@@ -1,5 +1,6 @@
 import type { Request, Response } from 'express'
 import { getValidated } from '../middleware/validate'
+import { broadcastIncidentUpdate } from '../realtime/incidentStream'
 import * as teamsService from '../services/teamsService'
 import type { addTeamMemberSchema, createTeamSchema, updateMemberRoleSchema } from '../schemas/team'
 import type { Infer } from '../middleware/validate'
@@ -39,6 +40,11 @@ export async function updateMemberRole(req: Request, res: Response) {
 export async function removeMember(req: Request, res: Response) {
   const teamId = req.params.teamId as string
   const userId = req.params.userId as string
-  await teamsService.removeMember(teamId, userId)
+  const result = await teamsService.removeMember(teamId, userId, req.currentUser!.id)
   res.status(204).send()
+  // Fire-and-forget, after the response — matches every other write path
+  // in this codebase (incidents/roles/action items controllers).
+  for (const incidentId of result.affectedIncidentIds) {
+    broadcastIncidentUpdate(incidentId)
+  }
 }
