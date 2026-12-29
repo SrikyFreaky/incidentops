@@ -16,22 +16,34 @@ export function LoginForm() {
   })
 
   return (
-    <form onSubmit={handleSubmit((values) => login.mutate(values))} noValidate aria-label="Log in">
-      <div>
+    <form className="form" onSubmit={handleSubmit((values) => login.mutate(values))} noValidate aria-label="Log in">
+      <div className="form-field">
         <label htmlFor="login-email">Email</label>
-        <input id="login-email" type="email" {...register('email')} />
-        {errors.email && <p role="alert">{errors.email.message}</p>}
+        <input id="login-email" type="email" className="input" {...register('email')} />
+        {errors.email && (
+          <p role="alert" className="field-error">
+            {errors.email.message}
+          </p>
+        )}
       </div>
 
-      <div>
+      <div className="form-field">
         <label htmlFor="login-password">Password</label>
-        <input id="login-password" type="password" {...register('password')} />
-        {errors.password && <p role="alert">{errors.password.message}</p>}
+        <input id="login-password" type="password" className="input" {...register('password')} />
+        {errors.password && (
+          <p role="alert" className="field-error">
+            {errors.password.message}
+          </p>
+        )}
       </div>
 
-      {login.isError && <p role="alert">{login.error.message}</p>}
+      {login.isError && (
+        <p role="alert" className="field-error">
+          {login.error.message}
+        </p>
+      )}
 
-      <button type="submit" disabled={login.isPending}>
+      <button type="submit" className="btn btn-primary btn-block" disabled={login.isPending}>
         Log in
       </button>
     </form>

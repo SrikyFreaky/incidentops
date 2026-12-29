@@ -31,30 +31,50 @@ export function TeamPicker({ onSelect }: TeamPickerProps) {
   }
 
   return (
-    <div>
+    <div className="card card-pad card-hero section-spacing">
       <h2>Choose a team</h2>
 
-      {status === 'pending' && <p role="status">Loading teams…</p>}
-      {status === 'error' && <p role="alert">Couldn't load teams.</p>}
+      {status === 'pending' && (
+        <p role="status" className="state-card">
+          Loading teams…
+        </p>
+      )}
+      {status === 'error' && (
+        <p role="alert" className="state-card">
+          Couldn't load teams.
+        </p>
+      )}
       {status === 'success' && data.items.length > 0 && (
-        <ul aria-label="Your teams">
+        <ul aria-label="Your teams" className="list-card is-interactive">
           {data.items.map((team) => (
-            <li key={team.id}>
-              <button type="button" onClick={() => onSelect(team.id)}>
+            <li key={team.id} className="list-row">
+              <button type="button" className="btn btn-secondary btn-block" onClick={() => onSelect(team.id)}>
                 {team.name} ({team.role.toLowerCase()})
               </button>
             </li>
           ))}
         </ul>
       )}
-      {status === 'success' && data.items.length === 0 && <p>You're not on any teams yet.</p>}
+      {status === 'success' && data.items.length === 0 && (
+        <p className="state-card">You're not on any teams yet.</p>
+      )}
 
-      <form onSubmit={handleSubmit(submit)} noValidate aria-label="Create a team">
-        <label htmlFor="team-name">New team name</label>
-        <input id="team-name" {...register('name')} />
-        {errors.name && <p role="alert">{errors.name.message}</p>}
-        {createTeam.isError && <p role="alert">{createTeam.error.message}</p>}
-        <button type="submit" disabled={createTeam.isPending}>
+      <form className="form" onSubmit={handleSubmit(submit)} noValidate aria-label="Create a team">
+        <div className="form-field">
+          <label htmlFor="team-name">New team name</label>
+          <input id="team-name" className="input" {...register('name')} />
+          {errors.name && (
+            <p role="alert" className="field-error">
+              {errors.name.message}
+            </p>
+          )}
+          {createTeam.isError && (
+            <p role="alert" className="field-error">
+              {createTeam.error.message}
+            </p>
+          )}
+        </div>
+        <button type="submit" className="btn btn-primary" disabled={createTeam.isPending}>
           {createTeam.isPending ? 'Creating…' : 'Create team'}
         </button>
       </form>

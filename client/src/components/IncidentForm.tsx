@@ -35,31 +35,41 @@ export function IncidentForm({ onSubmit, isSubmitting, submitError }: IncidentFo
   }
 
   return (
-    <form onSubmit={handleSubmit(submit)} aria-label="Report a new incident" noValidate>
-      <div>
+    <form className="form" onSubmit={handleSubmit(submit)} aria-label="Report a new incident" noValidate>
+      <div className="form-field">
         <label htmlFor="incident-title">Title</label>
         <input
           id="incident-title"
+          className="input"
           placeholder="Checkout API returning 500s"
           aria-invalid={errors.title ? 'true' : 'false'}
           {...register('title')}
         />
-        {errors.title && <p role="alert">{errors.title.message}</p>}
+        {errors.title && (
+          <p role="alert" className="field-error">
+            {errors.title.message}
+          </p>
+        )}
       </div>
 
-      <div>
+      <div className="form-field">
         <label htmlFor="incident-description">Description</label>
         <textarea
           id="incident-description"
+          className="textarea"
           placeholder="What's happening, what's the impact"
           {...register('description')}
         />
-        {errors.description && <p role="alert">{errors.description.message}</p>}
+        {errors.description && (
+          <p role="alert" className="field-error">
+            {errors.description.message}
+          </p>
+        )}
       </div>
 
-      <div>
+      <div className="form-field">
         <label htmlFor="incident-severity">Severity</label>
-        <select id="incident-severity" {...register('severity')}>
+        <select id="incident-severity" className="select" {...register('severity')}>
           {SEVERITIES.map((level) => (
             <option key={level} value={level}>
               {level}
@@ -68,9 +78,13 @@ export function IncidentForm({ onSubmit, isSubmitting, submitError }: IncidentFo
         </select>
       </div>
 
-      {submitError && <p role="alert">{submitError}</p>}
+      {submitError && (
+        <p role="alert" className="field-error">
+          {submitError}
+        </p>
+      )}
 
-      <button type="submit" disabled={isSubmitting}>
+      <button type="submit" className="btn btn-primary" disabled={isSubmitting}>
         {isSubmitting ? 'Reporting…' : 'Report incident'}
       </button>
     </form>

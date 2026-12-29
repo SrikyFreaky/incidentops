@@ -17,11 +17,12 @@ export function IncidentFilters({
   onSeverityChange,
 }: IncidentFiltersProps) {
   return (
-    <div role="group" aria-label="Filter incidents">
+    <div role="group" aria-label="Filter incidents" className="filters-toolbar card">
       <label htmlFor="filter-status">
         Status
         <select
           id="filter-status"
+          className="select"
           value={status}
           onChange={(event) => onStatusChange(event.target.value as IncidentStatus | 'all')}
         >
@@ -38,6 +39,7 @@ export function IncidentFilters({
         Severity
         <select
           id="filter-severity"
+          className="select"
           value={severity}
           onChange={(event) => onSeverityChange(event.target.value as Severity | 'all')}
         >

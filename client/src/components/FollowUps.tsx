@@ -70,36 +70,61 @@ export function FollowUps({ teamId, incidentId, isReadOnly }: FollowUpsProps) {
   }
 
   return (
-    <div>
+    <div className="card card-pad section-spacing">
       <h3>Follow-ups</h3>
 
-      {itemsQuery.status === 'pending' && <p role="status">Loading follow-ups…</p>}
-      {itemsQuery.status === 'error' && <p role="alert">Couldn't load follow-ups.</p>}
+      {itemsQuery.status === 'pending' && (
+        <p role="status" className="state-card">
+          Loading follow-ups…
+        </p>
+      )}
+      {itemsQuery.status === 'error' && (
+        <p role="alert" className="state-card">
+          Couldn't load follow-ups.
+        </p>
+      )}
       {itemsQuery.status === 'success' && (
         <>
           {itemsQuery.data.items.length === 0 ? (
-            <p>No follow-ups yet.</p>
+            <p className="field-helper">No follow-ups yet.</p>
           ) : (
-            <ul aria-label="Follow-up actions">
+            <ul aria-label="Follow-up actions" className="section-spacing">
               {itemsQuery.data.items.map((item) => {
                 const isRowPending = pendingId === item.id
                 return (
-                  <li key={item.id}>
-                    {item.title}
-                    {ownerLabel(item.ownerId) && <> — owner {ownerLabel(item.ownerId)}</>}
-                    {item.dueDate && <> — due {new Date(item.dueDate).toLocaleDateString()}</>}
-                    {' — '}
-                    {item.completedAt ? 'done' : 'open'}
-                    {!isReadOnly &&
-                      (item.completedAt ? (
-                        <button type="button" onClick={() => handleReopen(item.id)} disabled={isRowPending}>
-                          {isRowPending ? 'Reopening…' : 'Reopen'}
-                        </button>
-                      ) : (
-                        <button type="button" onClick={() => handleComplete(item.id)} disabled={isRowPending}>
-                          {isRowPending ? 'Completing…' : 'Complete'}
-                        </button>
-                      ))}
+                  <li key={item.id} className={`mini-row${item.completedAt ? ' is-done' : ''}`}>
+                    <span className="mini-row-label mini-row-title">
+                      {item.title}
+                      {ownerLabel(item.ownerId) && <> — owner {ownerLabel(item.ownerId)}</>}
+                      {item.dueDate && <> — due {new Date(item.dueDate).toLocaleDateString()}</>}
+                      {' — '}
+                      <span className={item.completedAt ? 'pill pill-success' : 'pill pill-neutral'}>
+                        {item.completedAt ? 'done' : 'open'}
+                      </span>
+                    </span>
+                    {!isReadOnly && (
+                      <span className="mini-row-actions">
+                        {item.completedAt ? (
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            onClick={() => handleReopen(item.id)}
+                            disabled={isRowPending}
+                          >
+                            {isRowPending ? 'Reopening…' : 'Reopen'}
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            onClick={() => handleComplete(item.id)}
+                            disabled={isRowPending}
+                          >
+                            {isRowPending ? 'Completing…' : 'Complete'}
+                          </button>
+                        )}
+                      </span>
+                    )}
                   </li>
                 )
               })}
@@ -109,31 +134,53 @@ export function FollowUps({ teamId, incidentId, isReadOnly }: FollowUpsProps) {
       )}
 
       {!isReadOnly && (
-        <form onSubmit={handleSubmit(submit)} noValidate aria-label="Add a follow-up">
-          <label htmlFor="action-item-title">Follow-up title</label>
-          <input id="action-item-title" type="text" {...register('title')} />
-          {errors.title && <p role="alert">{errors.title.message}</p>}
+        <form className="form form-compact" onSubmit={handleSubmit(submit)} noValidate aria-label="Add a follow-up">
+          <div className="form-field">
+            <label htmlFor="action-item-title">Follow-up title</label>
+            <input id="action-item-title" type="text" className="input" {...register('title')} />
+            {errors.title && (
+              <p role="alert" className="field-error">
+                {errors.title.message}
+              </p>
+            )}
+          </div>
 
-          <label htmlFor="action-item-due-date">Due date (optional)</label>
-          <input id="action-item-due-date" type="date" {...register('dueDate')} />
+          <div className="form-field">
+            <label htmlFor="action-item-due-date">Due date (optional)</label>
+            <input id="action-item-due-date" type="date" className="input" {...register('dueDate')} />
+          </div>
 
-          <label htmlFor="action-item-owner">Owner (optional)</label>
-          {membersQuery.status === 'pending' && <p role="status">Loading teammates…</p>}
-          {membersQuery.status === 'error' && <p role="alert">Couldn't load teammates.</p>}
-          {membersQuery.status === 'success' && (
-            <select id="action-item-owner" {...register('ownerId')} defaultValue="">
-              <option value="">No owner</option>
-              {membersQuery.data.items.map((member) => (
-                <option key={member.id} value={member.id}>
-                  {member.displayName}
-                </option>
-              ))}
-            </select>
+          <div className="form-field">
+            <label htmlFor="action-item-owner">Owner (optional)</label>
+            {membersQuery.status === 'pending' && (
+              <p role="status" className="field-helper">
+                Loading teammates…
+              </p>
+            )}
+            {membersQuery.status === 'error' && (
+              <p role="alert" className="field-error">
+                Couldn't load teammates.
+              </p>
+            )}
+            {membersQuery.status === 'success' && (
+              <select id="action-item-owner" className="select" {...register('ownerId')} defaultValue="">
+                <option value="">No owner</option>
+                {membersQuery.data.items.map((member) => (
+                  <option key={member.id} value={member.id}>
+                    {member.displayName}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+
+          {createItem.isError && (
+            <p role="alert" className="field-error">
+              {createItem.error.message}
+            </p>
           )}
 
-          {createItem.isError && <p role="alert">{createItem.error.message}</p>}
-
-          <button type="submit" disabled={createItem.isPending}>
+          <button type="submit" className="btn btn-primary btn-sm" disabled={createItem.isPending}>
             {createItem.isPending ? 'Adding…' : 'Add follow-up'}
           </button>
         </form>

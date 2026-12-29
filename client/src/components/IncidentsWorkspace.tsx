@@ -101,13 +101,15 @@ export function IncidentsWorkspace({ teamId, onSwitchTeam }: IncidentsWorkspaceP
   }
 
   return (
-    <main>
-      <h1>IncidentOps</h1>
-      <button type="button" onClick={onSwitchTeam}>
-        Switch team
-      </button>
+    <main className="page">
+      <div className="page-header">
+        <h1>IncidentOps</h1>
+        <button type="button" className="btn btn-secondary btn-sm" onClick={onSwitchTeam}>
+          Switch team
+        </button>
+      </div>
 
-      <section>
+      <section className="card card-pad section-spacing">
         <h2>Report an incident</h2>
         <IncidentForm
           onSubmit={async (values) => {
@@ -118,12 +120,20 @@ export function IncidentsWorkspace({ teamId, onSwitchTeam }: IncidentsWorkspaceP
         />
       </section>
 
-      <section>
+      <section className="section-spacing">
         <h2 ref={incidentsHeadingRef} tabIndex={-1}>
           Incidents
         </h2>
-        {status === 'pending' && <p role="status">Loading incidents…</p>}
-        {status === 'error' && <p role="alert">Couldn't load incidents. Try refreshing.</p>}
+        {status === 'pending' && (
+          <p role="status" className="state-card">
+            Loading incidents…
+          </p>
+        )}
+        {status === 'error' && (
+          <p role="alert" className="state-card">
+            Couldn't load incidents. Try refreshing.
+          </p>
+        )}
         {status === 'success' && (
           <>
             <IncidentFilters
@@ -147,22 +157,25 @@ export function IncidentsWorkspace({ teamId, onSwitchTeam }: IncidentsWorkspaceP
               }
             />
             {allItems.length > 0 && (
-              <div>
+              <div className="list-footer">
                 {hasNextPage ? (
                   <button
                     type="button"
+                    className="btn btn-secondary"
                     disabled={isFetchingNextPage}
                     onClick={() => fetchNextPage()}
                   >
                     {isFetchingNextPage ? 'Loading more…' : 'Load more'}
                   </button>
                 ) : (
-                  <p role="status">All incidents loaded.</p>
+                  <p role="status" className="list-row-meta">
+                    All incidents loaded.
+                  </p>
                 )}
                 {isFetchNextPageError && (
-                  <p role="alert">
+                  <p role="alert" className="field-error">
                     Couldn't load more incidents.{' '}
-                    <button type="button" onClick={() => fetchNextPage()}>
+                    <button type="button" className="btn btn-secondary btn-sm" onClick={() => fetchNextPage()}>
                       Retry
                     </button>
                   </p>
@@ -172,6 +185,7 @@ export function IncidentsWorkspace({ teamId, onSwitchTeam }: IncidentsWorkspaceP
             {(statusFilter !== 'all' || severityFilter !== 'all') && allItems.length === 0 && (
               <button
                 type="button"
+                className="btn btn-secondary btn-sm"
                 onClick={() => {
                   setStatusFilter('all')
                   setSeverityFilter('all')

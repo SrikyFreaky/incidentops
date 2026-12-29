@@ -6,6 +6,7 @@ import { useCurrentUser } from '../hooks/useAuth'
 import { useEventsList, usePostComment } from '../hooks/useEvents'
 import { useIncidentStream } from '../hooks/useIncidentStream'
 import { useRoleClaimsList } from '../hooks/useRoles'
+import { severityPillClass, statusPillClass } from '../pillStyles'
 import type { Incident, IncidentEvent, Severity } from '../types'
 
 const SEVERITIES: Severity[] = ['low', 'medium', 'high', 'critical']
@@ -103,69 +104,95 @@ export function IncidentDetail({
   }
 
   return (
-    <section>
-      <button type="button" onClick={onBack}>
+    <section className="page">
+      <button type="button" className="btn btn-secondary btn-sm detail-back" onClick={onBack}>
         Back to incidents
       </button>
 
-      <h2 ref={headingRef} tabIndex={-1}>
-        {incident.title}
-      </h2>
-      <p>
-        {incident.severity} — {incident.status}
-        {incident.resolvedAt && <> — resolved {new Date(incident.resolvedAt).toLocaleString()}</>}
-        {incident.durationMs !== null && <> — open for {formatDuration(incident.durationMs)}</>}
-      </p>
-      {incident.description && <p>{incident.description}</p>}
-
-      {isActiveObserver && (
-        <p role="status">
-          You're an active observer on this incident — read-only. Release the observer role to
-          comment, change severity, or manage follow-ups.
+      <div className="card card-pad detail-summary">
+        <h2 ref={headingRef} tabIndex={-1}>
+          {incident.title}
+        </h2>
+        <p className="detail-summary-meta">
+          <span className={severityPillClass(incident.severity)}>{incident.severity}</span>
+          {' — '}
+          <span className={statusPillClass(incident.status)}>{incident.status}</span>
+          {incident.resolvedAt && <> — resolved {new Date(incident.resolvedAt).toLocaleString()}</>}
+          {incident.durationMs !== null && <> — open for {formatDuration(incident.durationMs)}</>}
         </p>
-      )}
+        {incident.description && <p className="list-row-desc">{incident.description}</p>}
 
-      <div>
-        <span>Severity: {incident.severity} </span>
-        {!isActiveObserver &&
-          SEVERITIES.filter((severity) => severity !== incident.severity).map((severity) => (
-            <button key={severity} type="button" onClick={() => onSeverityChange(severity)}>
-              Mark {severity}
-            </button>
-          ))}
-        {severityChangeError && <p role="alert">{severityChangeError}</p>}
+        {isActiveObserver && (
+          <p role="status" className="state-note">
+            You're an active observer on this incident — read-only. Release the observer role to
+            comment, change severity, or manage follow-ups.
+          </p>
+        )}
+
+        <div className="detail-severity-controls">
+          <span>Severity: {incident.severity} </span>
+          {!isActiveObserver &&
+            SEVERITIES.filter((severity) => severity !== incident.severity).map((severity) => (
+              <button key={severity} type="button" className="btn btn-secondary btn-sm" onClick={() => onSeverityChange(severity)}>
+                Mark {severity}
+              </button>
+            ))}
+          {severityChangeError && (
+            <p role="alert" className="field-error">
+              {severityChangeError}
+            </p>
+          )}
+        </div>
       </div>
 
-      <RoleClaims teamId={teamId} incidentId={incident.id} isTeamAdmin={isTeamAdmin} />
+      <div className="detail-grid">
+        <div className="detail-rail">
+          <RoleClaims teamId={teamId} incidentId={incident.id} isTeamAdmin={isTeamAdmin} />
+          <FollowUps teamId={teamId} incidentId={incident.id} isReadOnly={isActiveObserver} />
+        </div>
 
-      <FollowUps teamId={teamId} incidentId={incident.id} isReadOnly={isActiveObserver} />
+        <div className="detail-main">
+          <h3>Timeline</h3>
+          {status === 'pending' && (
+            <p role="status" className="state-card">
+              Loading timeline…
+            </p>
+          )}
+          {status === 'error' && (
+            <p role="alert" className="state-card">
+              Couldn't load the timeline.
+            </p>
+          )}
+          {status === 'success' && (
+            <ul aria-label="Incident timeline" className="timeline">
+              {data.items.map((event) => (
+                <li key={event.id} className={`timeline-item${event.pending ? ' is-pending' : ''}`}>
+                  <div className="timeline-item-header">
+                    <span className="timeline-item-title">{eventLabel(event)}</span>
+                    {event.pending ? (
+                      <span role="status" className="timeline-item-time">
+                        {' '}
+                        — Posting…
+                      </span>
+                    ) : (
+                      <span className="timeline-item-time"> — {new Date(event.createdAt).toLocaleString()}</span>
+                    )}
+                  </div>
+                  {event.message && <p className="timeline-item-body">{event.message}</p>}
+                </li>
+              ))}
+            </ul>
+          )}
 
-      <h3>Timeline</h3>
-      {status === 'pending' && <p role="status">Loading timeline…</p>}
-      {status === 'error' && <p role="alert">Couldn't load the timeline.</p>}
-      {status === 'success' && (
-        <ul aria-label="Incident timeline">
-          {data.items.map((event) => (
-            <li key={event.id}>
-              <strong>{eventLabel(event)}</strong>
-              {event.pending ? (
-                <span role="status"> — Posting…</span>
-              ) : (
-                <> — {new Date(event.createdAt).toLocaleString()}</>
-              )}
-              {event.message && <p>{event.message}</p>}
-            </li>
-          ))}
-        </ul>
-      )}
-
-      {!isActiveObserver && (
-        <CommentForm
-          onSubmit={handleSubmit}
-          isSubmitting={postComment.isPending}
-          submitError={postComment.isError ? postComment.error.message : null}
-        />
-      )}
+          {!isActiveObserver && (
+            <CommentForm
+              onSubmit={handleSubmit}
+              isSubmitting={postComment.isPending}
+              submitError={postComment.isError ? postComment.error.message : null}
+            />
+          )}
+        </div>
+      </div>
     </section>
   )
 }

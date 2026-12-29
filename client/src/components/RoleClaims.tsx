@@ -44,12 +44,14 @@ export function RoleClaims({ teamId, incidentId, isTeamAdmin }: RoleClaimsProps)
   }
 
   return (
-    <div>
+    <div className="card card-pad">
       <h3>Roles</h3>
       {(claimRole.isError || releaseRole.isError) && (
-        <p role="alert">{(claimRole.error ?? releaseRole.error)?.message}</p>
+        <p role="alert" className="field-error">
+          {(claimRole.error ?? releaseRole.error)?.message}
+        </p>
       )}
-      <ul aria-label="Incident roles">
+      <ul aria-label="Incident roles" className="section-spacing">
         {ROLES.map((role) => {
           const claim = findClaim(role)
           const isMine = claim?.userId === currentUser?.id
@@ -61,19 +63,23 @@ export function RoleClaims({ teamId, incidentId, isTeamAdmin }: RoleClaimsProps)
           const canRelease = claim && (isMine || isTeamAdmin)
 
           return (
-            <li key={role}>
-              <strong>{role}</strong> —{' '}
-              {claim ? (isMine ? 'you' : 'claimed') : 'unclaimed'}
-              {!claim && (
-                <button type="button" onClick={() => handleClaim(role)} disabled={isRowPending}>
-                  {isRowPending ? 'Claiming…' : 'Claim'}
-                </button>
-              )}
-              {canRelease && (
-                <button type="button" onClick={() => handleRelease(role)} disabled={isRowPending}>
-                  {isRowPending ? 'Releasing…' : 'Release'}
-                </button>
-              )}
+            <li key={role} className="mini-row">
+              <span className="mini-row-label">
+                <span className="mini-row-role">{role}</span> —{' '}
+                {claim ? (isMine ? 'you' : 'claimed') : 'unclaimed'}
+              </span>
+              <span className="mini-row-actions">
+                {!claim && (
+                  <button type="button" className="btn btn-primary btn-sm" onClick={() => handleClaim(role)} disabled={isRowPending}>
+                    {isRowPending ? 'Claiming…' : 'Claim'}
+                  </button>
+                )}
+                {canRelease && (
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => handleRelease(role)} disabled={isRowPending}>
+                    {isRowPending ? 'Releasing…' : 'Release'}
+                  </button>
+                )}
+              </span>
             </li>
           )
         })}
