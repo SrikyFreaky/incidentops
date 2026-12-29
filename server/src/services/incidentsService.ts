@@ -93,6 +93,7 @@ export async function listIncidents(
   const rows = await prisma.incident.findMany({
     where: {
       teamId,
+      deletedAt: null,
       ...(status ? { status: toDbStatus(status) } : {}),
       ...(severity ? { severity: toDbSeverity(severity) } : {}),
       ...(afterSeq !== null ? { seq: { lt: afterSeq } } : {}),
@@ -164,7 +165,7 @@ export async function createIncident(
 // by guessing/reusing a UUID. Membership in *some* team is not the same
 // as membership in *this* incident's team.
 export async function getIncidentOrThrow(teamId: string, id: string): Promise<Incident> {
-  const incident = await prisma.incident.findFirst({ where: { id, teamId } })
+  const incident = await prisma.incident.findFirst({ where: { id, teamId, deletedAt: null } })
   if (!incident) throw ApiError.notFound(`No incident with id ${id}.`)
   return toIncident(incident)
 }
@@ -188,7 +189,7 @@ export async function changeIncidentStatus(
   const updated = await prisma.$transaction(async (tx) => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${INCIDENT_MUTATION_LOCK_NAMESPACE}), hashtext(${id}))`
 
-    const existing = await tx.incident.findFirst({ where: { id, teamId } })
+    const existing = await tx.incident.findFirst({ where: { id, teamId, deletedAt: null } })
     if (!existing) throw ApiError.notFound(`No incident with id ${id}.`)
 
     const currentStatus = toApiStatus(existing.status)
@@ -233,7 +234,7 @@ export async function changeIncidentSeverity(
   const updated = await prisma.$transaction(async (tx) => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${INCIDENT_MUTATION_LOCK_NAMESPACE}), hashtext(${id}))`
 
-    const existing = await tx.incident.findFirst({ where: { id, teamId } })
+    const existing = await tx.incident.findFirst({ where: { id, teamId, deletedAt: null } })
     if (!existing) throw ApiError.notFound(`No incident with id ${id}.`)
 
     const currentSeverity = toApiSeverity(existing.severity)
@@ -262,7 +263,19 @@ export async function changeIncidentSeverity(
   return toIncident(updated)
 }
 
-export async function removeIncident(teamId: string, id: string): Promise<void> {
-  const result = await prisma.incident.deleteMany({ where: { id, teamId } })
+// Soft-delete: sets deletedAt/deletedById instead of removing the row, so
+// the timeline/role-claim/follow-up history survives. The conditional
+// `deletedAt: null` in the `where` clause doubles as the race guard for a
+// double-archive — two concurrent archive attempts can't both affect a
+// row, since the second one's `updateMany` simply matches nothing once
+// the first has committed, and repeat-archive-after-archive genuinely
+// has nothing left to match either way. Both land on the same 404 a
+// never-existed id would, which is also this project's choice for
+// "archive something already archived" (see README).
+export async function archiveIncident(teamId: string, id: string, archivedById: string): Promise<void> {
+  const result = await prisma.incident.updateMany({
+    where: { id, teamId, deletedAt: null },
+    data: { deletedAt: new Date(), deletedById: archivedById },
+  })
   if (result.count === 0) throw ApiError.notFound(`No incident with id ${id}.`)
 }

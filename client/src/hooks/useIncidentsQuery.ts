@@ -1,8 +1,8 @@
 import { useInfiniteQuery, useMutation, useQueryClient, type InfiniteData } from '@tanstack/react-query'
 import {
+  archiveIncident,
   createIncident,
   fetchIncidents,
-  removeIncident,
   updateIncidentSeverity,
   updateIncidentStatus,
   type IncidentFilters,
@@ -172,12 +172,12 @@ export function useChangeIncidentSeverity(teamId: string, filters: IncidentFilte
   })
 }
 
-export function useRemoveIncident(teamId: string, filters: IncidentFilters) {
+export function useArchiveIncident(teamId: string, filters: IncidentFilters) {
   const queryClient = useQueryClient()
   const queryKey = incidentsQueryKey(teamId, filters)
 
   return useMutation({
-    mutationFn: (id: string) => removeIncident(teamId, id),
+    mutationFn: (id: string) => archiveIncident(teamId, id),
     onMutate: async (id: string) => {
       await queryClient.cancelQueries({ queryKey })
       const previous = queryClient.getQueryData<IncidentPages>(queryKey)

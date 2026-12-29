@@ -620,9 +620,9 @@ describe('incidents (team-scoped)', () => {
     expect(secondPage.body.nextCursor).toBeNull()
   })
 
-  it('removes an incident and 404s afterward', async () => {
+  it('archives an incident (soft-delete): 404s afterward, but the row and its history survive', async () => {
     const agent = request.agent(app)
-    await signUpAndLogIn(agent)
+    const email = await signUpAndLogIn(agent)
     const teamId = await createTeamAs(agent)
 
     const created = await agent
@@ -634,6 +634,67 @@ describe('incidents (team-scoped)', () => {
 
     const getAfter = await agent.get(`/api/v1/teams/${teamId}/incidents/${created.body.id}`)
     expect(getAfter.status).toBe(404)
+
+    const listAfter = await agent.get(`/api/v1/teams/${teamId}/incidents`)
+    expect(listAfter.body.items.map((i: { id: string }) => i.id)).not.toContain(created.body.id)
+
+    // The row itself — and its timeline — must still exist in the
+    // database; this is what distinguishes "archived" from "deleted."
+    const row = await prisma.incident.findUniqueOrThrow({ where: { id: created.body.id } })
+    expect(row.deletedAt).not.toBeNull()
+    const archivedByUser = await prisma.user.findUniqueOrThrow({ where: { email } })
+    expect(row.deletedById).toBe(archivedByUser.id)
+
+    const events = await prisma.incidentEvent.findMany({ where: { incidentId: created.body.id } })
+    expect(events.length).toBeGreaterThan(0)
+  })
+
+  it('re-archiving an already-archived incident 404s, same as archiving a nonexistent one', async () => {
+    const agent = request.agent(app)
+    await signUpAndLogIn(agent)
+    const teamId = await createTeamAs(agent)
+
+    const created = await agent
+      .post(`/api/v1/teams/${teamId}/incidents`)
+      .send({ title: 'Double-archive test', description: '', severity: 'low' })
+
+    const first = await agent.delete(`/api/v1/teams/${teamId}/incidents/${created.body.id}`)
+    expect(first.status).toBe(204)
+
+    const second = await agent.delete(`/api/v1/teams/${teamId}/incidents/${created.body.id}`)
+    expect(second.status).toBe(404)
+  })
+
+  it('blocks every sub-resource of an archived incident with 404: events, roles, follow-ups, stream', async () => {
+    const agent = request.agent(app)
+    await signUpAndLogIn(agent)
+    const teamId = await createTeamAs(agent)
+
+    const created = await agent
+      .post(`/api/v1/teams/${teamId}/incidents`)
+      .send({ title: 'Archived sub-resource test', description: '', severity: 'low' })
+    const incidentId = created.body.id
+
+    await agent.delete(`/api/v1/teams/${teamId}/incidents/${incidentId}`)
+
+    const events = await agent.get(`/api/v1/teams/${teamId}/incidents/${incidentId}/events`)
+    expect(events.status).toBe(404)
+
+    const roles = await agent.get(`/api/v1/teams/${teamId}/incidents/${incidentId}/roles`)
+    expect(roles.status).toBe(404)
+
+    const actionItems = await agent.get(`/api/v1/teams/${teamId}/incidents/${incidentId}/action-items`)
+    expect(actionItems.status).toBe(404)
+
+    const statusChange = await agent
+      .patch(`/api/v1/teams/${teamId}/incidents/${incidentId}/status`)
+      .send({ status: 'resolved' })
+    expect(statusChange.status).toBe(404)
+
+    const comment = await agent
+      .post(`/api/v1/teams/${teamId}/incidents/${incidentId}/events`)
+      .send({ message: 'should not land' })
+    expect(comment.status).toBe(404)
   })
 
   it('filters by status', async () => {
@@ -1581,18 +1642,17 @@ describe('follow-up actions', () => {
     expect(res.status).toBe(400)
   })
 
-  // The action_items.incidentId FK is ON DELETE CASCADE (same pattern
-  // as incidentEvent and incidentRoleClaim) specifically so deleting an
-  // incident that still has open follow-ups never hits a foreign-key
-  // violation — this proves it against a real follow-up row, not just
-  // by reading the migration SQL.
-  it('deletes cleanly via FK cascade when the incident still has follow-ups', async () => {
+  // Archiving is a soft-delete (sets deletedAt/deletedById), not a row
+  // delete — so there's no FK-cascade question for this to raise in the
+  // first place. Proves that against a real follow-up row, not just by
+  // reading the migration SQL.
+  it('archiving an incident with open follow-ups retains them (soft-delete, not a cascade)', async () => {
     const agent = request.agent(app)
     await signUpAndLogIn(agent)
     const teamId = await createTeamAs(agent)
     const created = await agent
       .post(`/api/v1/teams/${teamId}/incidents`)
-      .send({ title: 'Follow-up cascade-delete test', description: '', severity: 'low' })
+      .send({ title: 'Follow-up archive test', description: '', severity: 'low' })
     const incidentId = created.body.id
 
     await agent
@@ -1602,8 +1662,12 @@ describe('follow-up actions', () => {
     const del = await agent.delete(`/api/v1/teams/${teamId}/incidents/${incidentId}`)
     expect(del.status).toBe(204)
 
+    // Archiving is a soft-delete — the incident and its follow-ups still
+    // exist in the database, just excluded from the live API surface.
     const remaining = await prisma.actionItem.findMany({ where: { incidentId } })
-    expect(remaining).toHaveLength(0)
+    expect(remaining).toHaveLength(1)
+    const incidentRow = await prisma.incident.findUniqueOrThrow({ where: { id: incidentId } })
+    expect(incidentRow.deletedAt).not.toBeNull()
   })
 
   it('rejects an owner who is not a member of the team with 400', async () => {

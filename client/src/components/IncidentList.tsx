@@ -8,7 +8,7 @@ interface IncidentListProps {
   incidents: Incident[]
   isTeamAdmin: boolean
   onStatusChange: (id: string, status: IncidentStatus) => void
-  onRemove: (id: string) => void
+  onArchive: (id: string) => void
   onView: (id: string) => void
   emptyMessage?: string
 }
@@ -17,7 +17,7 @@ export function IncidentList({
   incidents,
   isTeamAdmin,
   onStatusChange,
-  onRemove,
+  onArchive,
   onView,
   emptyMessage = 'No incidents reported. Things are quiet.',
 }: IncidentListProps) {
@@ -77,9 +77,11 @@ export function IncidentList({
               {!isActiveObserver && incident.status === 'resolved' && (
                 <span className="list-row-meta">Resolved — no further status changes.</span>
               )}
-              <button type="button" className="btn btn-secondary btn-sm" onClick={() => onRemove(incident.id)}>
-                Remove
-              </button>
+              {isTeamAdmin && (
+                <button type="button" className="btn btn-secondary btn-sm" onClick={() => onArchive(incident.id)}>
+                  Archive
+                </button>
+              )}
               <button type="button" className="btn btn-primary btn-sm" onClick={() => onView(incident.id)}>
                 View timeline
               </button>

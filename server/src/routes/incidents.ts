@@ -64,9 +64,12 @@ incidentsRouter.delete(
   '/:id',
   validate('params', incidentIdParamsSchema),
   // Per the permission matrix: any member can create/read/comment, but
-  // only a team ADMIN can delete an incident outright.
+  // only a team ADMIN can archive an incident outright. "DELETE" is still
+  // the HTTP verb (it's the right one semantically), but the service
+  // behavior underneath is a soft archive, not a hard delete — see
+  // incidentsService.archiveIncident.
   requireRole('ADMIN'),
-  incidentsController.remove,
+  incidentsController.archive,
 )
 
 incidentsRouter.get(

@@ -57,11 +57,14 @@ test('comment, role claim, and delete all propagate live to a second window', as
     pageB.locator('li', { hasText: 'commander' }).getByRole('button', { name: 'Release' }),
   ).toBeVisible({ timeout: 10_000 })
 
-  // Deleting the incident in A (back on the list view) bounces B back to
+  // Archiving the incident in A (back on the list view) bounces B back to
   // the list too, since the incidents-list refetch (triggered by the
-  // same broadcast) removes it from B's cached data.
+  // same broadcast) removes it from B's cached data. Archiving now asks
+  // for confirmation first (a native `window.confirm`, auto-dismissed by
+  // Playwright unless a handler accepts it).
   await page.click('button:has-text("Back to incidents")')
-  await page.getByRole('button', { name: 'Remove' }).click()
+  page.once('dialog', (dialog) => dialog.accept())
+  await page.getByRole('button', { name: 'Archive' }).click()
   await expect(pageB.getByText('Report an incident')).toBeVisible({ timeout: 10_000 })
   await expect(pageB.getByText('Realtime e2e incident')).not.toBeVisible()
 })

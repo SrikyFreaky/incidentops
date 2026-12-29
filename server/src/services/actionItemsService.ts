@@ -18,7 +18,7 @@ function toActionItem(row: DbActionItem): ActionItem {
 }
 
 async function assertIncidentInTeam(teamId: string, incidentId: string): Promise<void> {
-  const incident = await prisma.incident.findFirst({ where: { id: incidentId, teamId } })
+  const incident = await prisma.incident.findFirst({ where: { id: incidentId, teamId, deletedAt: null } })
   if (!incident) throw ApiError.notFound(`No incident with id ${incidentId}.`)
 }
 

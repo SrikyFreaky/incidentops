@@ -28,7 +28,7 @@ function isUniqueConstraintViolation(err: unknown): boolean {
 }
 
 async function assertIncidentInTeam(teamId: string, incidentId: string): Promise<void> {
-  const incident = await prisma.incident.findFirst({ where: { id: incidentId, teamId } })
+  const incident = await prisma.incident.findFirst({ where: { id: incidentId, teamId, deletedAt: null } })
   if (!incident) throw ApiError.notFound(`No incident with id ${incidentId}.`)
 }
 
@@ -89,7 +89,7 @@ export async function claimRole(
     const created = await prisma.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${incidentId}), hashtext(${userId}))`
 
-      const incident = await tx.incident.findFirst({ where: { id: incidentId, teamId } })
+      const incident = await tx.incident.findFirst({ where: { id: incidentId, teamId, deletedAt: null } })
       if (!incident) throw ApiError.notFound(`No incident with id ${incidentId}.`)
       if (incident.status === 'RESOLVED') {
         throw ApiError.conflict('Cannot claim a role on a resolved incident.')

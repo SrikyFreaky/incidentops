@@ -7,11 +7,11 @@ import { TeamMembers } from './TeamMembers'
 import { useCurrentUser } from '../hooks/useAuth'
 import {
   dedupeIncidentsById,
+  useArchiveIncident,
   useChangeIncidentSeverity,
   useChangeIncidentStatus,
   useCreateIncident,
   useIncidentsList,
-  useRemoveIncident,
 } from '../hooks/useIncidentsQuery'
 import { useTeamsList } from '../hooks/useTeams'
 import type { IncidentStatus, Severity } from '../types'
@@ -54,7 +54,7 @@ export function IncidentsWorkspace({ teamId, onSwitchTeam }: IncidentsWorkspaceP
   const createIncident = useCreateIncident(teamId, filters)
   const changeStatus = useChangeIncidentStatus(teamId, filters)
   const changeSeverity = useChangeIncidentSeverity(teamId, filters)
-  const removeIncident = useRemoveIncident(teamId, filters)
+  const archiveIncident = useArchiveIncident(teamId, filters)
   const teamsQuery = useTeamsList()
   const isTeamAdmin = teamsQuery.data?.items.some((team) => team.id === teamId && team.role === 'ADMIN') ?? false
   const { data: currentUser } = useCurrentUser()
@@ -163,7 +163,11 @@ export function IncidentsWorkspace({ teamId, onSwitchTeam }: IncidentsWorkspaceP
               incidents={allItems}
               isTeamAdmin={isTeamAdmin}
               onStatusChange={(id, nextStatus) => changeStatus.mutate({ id, status: nextStatus })}
-              onRemove={(id) => removeIncident.mutate(id)}
+              onArchive={(id) => {
+                if (window.confirm('Archive this incident? Its history stays on record, but it leaves this list.')) {
+                  archiveIncident.mutate(id)
+                }
+              }}
               onView={(id) => setViewingIncidentId(id)}
               emptyMessage={
                 allItems.length === 0 && !hasNextPage

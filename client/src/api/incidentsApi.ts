@@ -58,6 +58,9 @@ export function updateIncidentSeverity(
   })
 }
 
-export function removeIncident(teamId: string, id: string): Promise<void> {
+// Soft-delete server-side (sets deletedAt/deletedById, keeps the row and
+// its history) — "archive," not "remove," even though the HTTP verb is
+// still DELETE.
+export function archiveIncident(teamId: string, id: string): Promise<void> {
   return apiFetch<void>(`/api/v1/teams/${teamId}/incidents/${id}`, { method: 'DELETE' })
 }

@@ -67,6 +67,7 @@ model User {
 
   memberships      TeamMembership[]
   createdIncidents Incident[]       @relation("IncidentCreatedBy")
+  archivedIncidents Incident[]      @relation("IncidentDeletedBy")
   events           IncidentEvent[]  @relation("EventActor")
   roleClaims       IncidentRoleClaim[]
   ownedActionItems   ActionItem[] @relation("ActionItemOwner")
@@ -161,6 +162,15 @@ model Incident {
   createdAt   DateTime       @default(now())
   resolvedAt  DateTime?
 
+  // Soft-delete: set together, by an admin archiving the incident.
+  // Replaces the old hard-delete-with-cascade behavior, which erased the
+  // timeline/role-claim/follow-up history along with the incident —
+  // contradicting the append-only audit story everywhere else. Archived
+  // incidents are excluded from lists and 404 on direct access, but the
+  // row (and everything that references it) stays in the database.
+  deletedAt   DateTime?
+  deletedById String?
+
   // Required as of Day 6: real auth/team membership exists now, so every
   // incident has a genuine team and creator to attribute it to.
   teamId      String
@@ -168,6 +178,7 @@ model Incident {
 
   team        Team                @relation(fields: [teamId], references: [id], onDelete: Cascade)
   createdBy   User                @relation("IncidentCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  deletedBy   User?               @relation("IncidentDeletedBy", fields: [deletedById], references: [id], onDelete: SetNull)
   events      IncidentEvent[]
   roleClaims  IncidentRoleClaim[]
   actionItems ActionItem[]
