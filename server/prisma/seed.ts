@@ -6,6 +6,13 @@ const prisma = new PrismaClient()
 const DEMO_EMAIL = 'demo@example.com'
 const DEMO_PASSWORD = 'demo password 123'
 
+// A second demo account, as a plain MEMBER — without this, nothing in
+// the live demo shows multi-person features (the follow-up owner
+// picker, the observer-role read-only UI) since a lone ADMIN account
+// can't see what any of that looks like for someone else.
+const DEMO_MEMBER_EMAIL = 'demo-member@example.com'
+const DEMO_MEMBER_PASSWORD = 'demo member password 123'
+
 async function main() {
   // Upserts so this is safe to run repeatedly (e.g. after `prisma migrate
   // reset`) without creating duplicate demo rows each time.
@@ -16,6 +23,13 @@ async function main() {
     create: { email: DEMO_EMAIL, passwordHash, displayName: 'Demo User' },
   })
 
+  const memberPasswordHash = await hashPassword(DEMO_MEMBER_PASSWORD)
+  const memberUser = await prisma.user.upsert({
+    where: { email: DEMO_MEMBER_EMAIL },
+    update: {},
+    create: { email: DEMO_MEMBER_EMAIL, passwordHash: memberPasswordHash, displayName: 'Demo Member' },
+  })
+
   let team = await prisma.team.findFirst({ where: { name: 'Demo Team' } })
   if (!team) {
     team = await prisma.$transaction(async (tx) => {
@@ -24,6 +38,15 @@ async function main() {
         data: { teamId: created.id, userId: user.id, role: 'ADMIN' },
       })
       return created
+    })
+  }
+
+  const memberMembership = await prisma.teamMembership.findUnique({
+    where: { teamId_userId: { teamId: team.id, userId: memberUser.id } },
+  })
+  if (!memberMembership) {
+    await prisma.teamMembership.create({
+      data: { teamId: team.id, userId: memberUser.id, role: 'MEMBER' },
     })
   }
 
@@ -51,7 +74,8 @@ async function main() {
   }
 
   console.log('Seed complete.')
-  console.log(`  Demo login: ${DEMO_EMAIL} / ${DEMO_PASSWORD}`)
+  console.log(`  Demo admin login: ${DEMO_EMAIL} / ${DEMO_PASSWORD}`)
+  console.log(`  Demo member login: ${DEMO_MEMBER_EMAIL} / ${DEMO_MEMBER_PASSWORD}`)
   console.log(`  Team: ${team.name} (${team.id})`)
 }
 
