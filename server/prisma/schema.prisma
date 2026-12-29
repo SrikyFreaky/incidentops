@@ -75,6 +75,22 @@ model User {
   @@map("users")
 }
 
+// Declared to match the table connect-pg-simple actually owns (created by
+// the hand-written `add_session_table` migration, not by Prisma) — not so
+// Prisma Client can query it (nothing here ever does), but so `prisma
+// migrate dev`'s diff engine knows this table is supposed to exist and
+// stops proposing to drop it. Columns/index mirror that migration exactly;
+// any real change to this table still has to go through connect-pg-simple
+// / express-session, not through this model.
+model Session {
+  sid    String   @id @db.VarChar
+  sess   Json     @db.Json
+  expire DateTime @db.Timestamp(6)
+
+  @@index([expire], map: "IDX_session_expire")
+  @@map("session")
+}
+
 model Team {
   id        String   @id @default(uuid())
   name      String
