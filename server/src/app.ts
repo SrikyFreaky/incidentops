@@ -2,6 +2,7 @@ import cors from 'cors'
 import express from 'express'
 import { createSessionMiddleware } from './auth/session'
 import { errorHandler, notFoundHandler } from './middleware/errorHandler'
+import { requestLogger } from './middleware/requestLogger'
 import { authRouter } from './routes/auth'
 import { incidentsRouter } from './routes/incidents'
 import { teamsRouter } from './routes/teams'
@@ -24,6 +25,7 @@ export function createApp() {
   app.use(cors({ origin: true, credentials: true }))
   app.use(express.json())
   app.use(createSessionMiddleware())
+  app.use(requestLogger)
 
   app.get('/health', (_req, res) => res.status(200).json({ status: 'ok' }))
   app.use('/api/v1/auth', authRouter)

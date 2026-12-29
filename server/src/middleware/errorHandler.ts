@@ -16,7 +16,7 @@ function isJsonParseError(err: unknown): err is SyntaxError & { type?: string } 
 }
 
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
-export function errorHandler(err: unknown, _req: Request, res: Response, _next: NextFunction) {
+export function errorHandler(err: unknown, req: Request, res: Response, _next: NextFunction) {
   if (err instanceof ApiError) {
     res.status(err.status).json({
       error: { code: err.code, message: err.message, details: err.details },
@@ -31,7 +31,23 @@ export function errorHandler(err: unknown, _req: Request, res: Response, _next: 
     return
   }
 
-  console.error(err)
+  // Deliberately logs only a closed, fixed set of fields — never the
+  // raw error object, the request body, or headers. An unexpected error
+  // from a dependency (e.g. a driver-level DB error) can carry arbitrary
+  // extra properties on top of `message`; logging the whole object would
+  // risk a connection string or similar ending up in the logs the day
+  // some library's error shape changes. `message`/`stack` only ever
+  // describe code paths, never request content.
+  console.error(
+    JSON.stringify({
+      ts: new Date().toISOString(),
+      level: 'error',
+      method: req.method,
+      path: req.path,
+      message: err instanceof Error ? err.message : 'non-Error value thrown',
+      stack: err instanceof Error ? err.stack : undefined,
+    }),
+  )
   res.status(500).json({
     error: { code: 'INTERNAL_ERROR', message: 'Something went wrong.' },
   })
