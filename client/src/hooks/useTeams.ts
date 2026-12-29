@@ -18,9 +18,39 @@ export function useCreateTeam() {
   })
 }
 
+function teamMembersQueryKey(teamId: string) {
+  return ['teams', teamId, 'members'] as const
+}
+
 export function useTeamMembersList(teamId: string) {
   return useQuery({
-    queryKey: ['teams', teamId, 'members'] as const,
+    queryKey: teamMembersQueryKey(teamId),
     queryFn: () => teamsApi.listTeamMembers(teamId),
+  })
+}
+
+export function useAddTeamMember(teamId: string) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: ({ email, role }: { email: string; role: 'ADMIN' | 'MEMBER' }) =>
+      teamsApi.addTeamMember(teamId, email, role),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: teamMembersQueryKey(teamId) }),
+  })
+}
+
+export function useUpdateMemberRole(teamId: string) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: ({ userId, role }: { userId: string; role: 'ADMIN' | 'MEMBER' }) =>
+      teamsApi.updateMemberRole(teamId, userId, role),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: teamMembersQueryKey(teamId) }),
+  })
+}
+
+export function useRemoveMember(teamId: string) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (userId: string) => teamsApi.removeMember(teamId, userId),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: teamMembersQueryKey(teamId) }),
   })
 }

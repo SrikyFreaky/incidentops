@@ -25,3 +25,21 @@ export interface TeamMember {
 export function listTeamMembers(teamId: string) {
   return apiFetch<{ items: TeamMember[] }>(`/api/v1/teams/${teamId}/members`)
 }
+
+export function addTeamMember(teamId: string, email: string, role: 'ADMIN' | 'MEMBER') {
+  return apiFetch<TeamMember>(`/api/v1/teams/${teamId}/members`, {
+    method: 'POST',
+    body: { email, role },
+  })
+}
+
+export function updateMemberRole(teamId: string, userId: string, role: 'ADMIN' | 'MEMBER') {
+  return apiFetch<TeamMember>(`/api/v1/teams/${teamId}/members/${userId}`, {
+    method: 'PATCH',
+    body: { role },
+  })
+}
+
+export function removeMember(teamId: string, userId: string) {
+  return apiFetch<void>(`/api/v1/teams/${teamId}/members/${userId}`, { method: 'DELETE' })
+}

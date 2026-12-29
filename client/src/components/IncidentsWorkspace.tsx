@@ -3,6 +3,8 @@ import { IncidentDetail } from './IncidentDetail'
 import { IncidentFilters } from './IncidentFilters'
 import { IncidentForm } from './IncidentForm'
 import { IncidentList } from './IncidentList'
+import { TeamMembers } from './TeamMembers'
+import { useCurrentUser } from '../hooks/useAuth'
 import {
   dedupeIncidentsById,
   useChangeIncidentSeverity,
@@ -29,6 +31,7 @@ const SEVERITY_VALUES: Severity[] = ['low', 'medium', 'high', 'critical']
 
 export function IncidentsWorkspace({ teamId, onSwitchTeam }: IncidentsWorkspaceProps) {
   const [viewingIncidentId, setViewingIncidentId] = useState<string | null>(null)
+  const [managingMembers, setManagingMembers] = useState(false)
   const incidentsHeadingRef = useRef<HTMLHeadingElement>(null)
   const wasViewingIncident = useRef(false)
   const [statusFilter, setStatusFilter] = useState<IncidentStatus | 'all'>(() =>
@@ -54,6 +57,7 @@ export function IncidentsWorkspace({ teamId, onSwitchTeam }: IncidentsWorkspaceP
   const removeIncident = useRemoveIncident(teamId, filters)
   const teamsQuery = useTeamsList()
   const isTeamAdmin = teamsQuery.data?.items.some((team) => team.id === teamId && team.role === 'ADMIN') ?? false
+  const { data: currentUser } = useCurrentUser()
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search)
@@ -85,6 +89,12 @@ export function IncidentsWorkspace({ teamId, onSwitchTeam }: IncidentsWorkspaceP
     wasViewingIncident.current = Boolean(viewingIncident)
   }, [viewingIncident])
 
+  if (managingMembers && isTeamAdmin && currentUser) {
+    return (
+      <TeamMembers teamId={teamId} currentUserId={currentUser.id} onBack={() => setManagingMembers(false)} />
+    )
+  }
+
   if (viewingIncident) {
     return (
       <main>
@@ -104,9 +114,16 @@ export function IncidentsWorkspace({ teamId, onSwitchTeam }: IncidentsWorkspaceP
     <main className="page">
       <div className="page-header">
         <h1>IncidentOps</h1>
-        <button type="button" className="btn btn-secondary btn-sm" onClick={onSwitchTeam}>
-          Switch team
-        </button>
+        <div className="list-row-actions">
+          {isTeamAdmin && (
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setManagingMembers(true)}>
+              Manage team
+            </button>
+          )}
+          <button type="button" className="btn btn-secondary btn-sm" onClick={onSwitchTeam}>
+            Switch team
+          </button>
+        </div>
       </div>
 
       <section className="card card-pad section-spacing">
