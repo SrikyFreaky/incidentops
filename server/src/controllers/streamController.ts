@@ -26,7 +26,13 @@ export async function stream(req: Request, res: Response) {
   })
   res.write(': connected\n\n')
 
-  subscribe(params.id, res)
+  subscribe(params.id, res, {
+    incidentId: params.id,
+    userId: req.currentUser!.id,
+    teamId: params.teamId,
+    sessionId: req.sessionID,
+    sessionStore: req.sessionStore,
+  })
 
   // An idle SSE connection behind a reverse proxy gets silently killed
   // after a timeout with no error on either side — the client believes
@@ -35,7 +41,13 @@ export async function stream(req: Request, res: Response) {
   // with `:`) keeps the connection alive without the client having to
   // treat it as a signal to refetch anything.
   const heartbeat = setInterval(() => {
-    res.write(': heartbeat\n\n')
+    try {
+      res.write(': heartbeat\n\n')
+    } catch {
+      // Dead connection the 'close' event hasn't fired for yet — stop
+      // writing to it; `unsubscribe` below still runs once 'close' does.
+      clearInterval(heartbeat)
+    }
   }, HEARTBEAT_MS)
 
   req.on('close', () => {

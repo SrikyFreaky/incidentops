@@ -64,6 +64,26 @@ async function signUpAndGetCookie(): Promise<string> {
   return cookie
 }
 
+async function signUpAndGetCookieWithEmail(): Promise<{ cookie: string; email: string }> {
+  userCounter += 1
+  const email = `stream-user${userCounter}@example.com`
+  const res = await fetch(`${baseUrl}/api/v1/auth/signup`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      email,
+      password: 'correct horse battery staple',
+      displayName: `Stream User ${userCounter}`,
+    }),
+  })
+  const cookies = res.headers.getSetCookie
+    ? res.headers.getSetCookie()
+    : [res.headers.get('set-cookie') ?? '']
+  const cookie = cookies[0]?.split(';')[0]
+  if (!cookie) throw new Error('no set-cookie header on signup response')
+  return { cookie, email }
+}
+
 async function createTeam(cookie: string, name = 'Stream Team'): Promise<string> {
   const res = await fetch(`${baseUrl}/api/v1/teams`, {
     method: 'POST',
@@ -86,6 +106,31 @@ async function createIncident(
   })
   const body = await res.json()
   return body.id
+}
+
+function addMember(cookie: string, teamId: string, email: string, role: 'ADMIN' | 'MEMBER' = 'MEMBER') {
+  return fetch(`${baseUrl}/api/v1/teams/${teamId}/members`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie },
+    body: JSON.stringify({ email, role }),
+  })
+}
+
+function removeMember(cookie: string, teamId: string, userId: string) {
+  return fetch(`${baseUrl}/api/v1/teams/${teamId}/members/${userId}`, {
+    method: 'DELETE',
+    headers: { Cookie: cookie },
+  })
+}
+
+function logout(cookie: string) {
+  return fetch(`${baseUrl}/api/v1/auth/logout`, { method: 'POST', headers: { Cookie: cookie } })
+}
+
+async function currentUserId(cookie: string): Promise<string> {
+  const res = await fetch(`${baseUrl}/api/v1/auth/me`, { headers: { Cookie: cookie } })
+  const body = await res.json()
+  return body.id as string
 }
 
 function postComment(
@@ -134,7 +179,26 @@ function openStreamReader(body: ReadableStream<Uint8Array>) {
     await reader.cancel().catch(() => {})
   }
 
-  return { read, close }
+  // Keeps reading until the stream actually ends (server called
+  // `res.end()`) or the timeout elapses — distinct from `read()` above,
+  // which stops as soon as its predicate matches new content and treats
+  // a timeout the same as a real end-of-stream.
+  async function waitForClose(timeoutMs: number): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs
+    while (Date.now() < deadline) {
+      const remaining = deadline - Date.now()
+      const result = await Promise.race([
+        reader.read().then((r) => ({ real: true, ...r })),
+        new Promise<{ real: false; done: false; value: undefined }>((resolve) =>
+          setTimeout(() => resolve({ real: false, done: false, value: undefined }), remaining),
+        ),
+      ])
+      if (result.real && result.done) return true
+    }
+    return false
+  }
+
+  return { read, close, waitForClose }
 }
 
 describe('incident SSE stream', () => {
@@ -280,5 +344,74 @@ describe('incident SSE stream', () => {
     }
 
     expect(__getSubscriberCountForTests(incidentId)).toBe(0)
+  })
+
+  it('closes an open stream for a member removed from the team, within the revalidation bound', async () => {
+    const owner = await signUpAndGetCookie()
+    const teamId = await createTeam(owner)
+    const incidentId = await createIncident(owner, teamId)
+
+    const { cookie: member, email: memberEmail } = await signUpAndGetCookieWithEmail()
+    await addMember(owner, teamId, memberEmail)
+    const memberUserId = await currentUserId(member)
+
+    const streamRes = await fetch(`${baseUrl}/api/v1/teams/${teamId}/incidents/${incidentId}/stream`, {
+      headers: { Cookie: member },
+    })
+    const stream = openStreamReader(streamRes.body!)
+    await stream.read((buf) => buf.includes('connected'), 3000)
+    expect(__getSubscriberCountForTests(incidentId)).toBe(1)
+
+    const removeRes = await removeMember(owner, teamId, memberUserId)
+    expect(removeRes.status).toBe(204)
+
+    const closed = await stream.waitForClose(5000)
+    expect(closed).toBe(true)
+  })
+
+  it('closes an open stream after the subscribing user logs out, within the revalidation bound', async () => {
+    const owner = await signUpAndGetCookie()
+    const teamId = await createTeam(owner)
+    const incidentId = await createIncident(owner, teamId)
+
+    const streamRes = await fetch(`${baseUrl}/api/v1/teams/${teamId}/incidents/${incidentId}/stream`, {
+      headers: { Cookie: owner },
+    })
+    const stream = openStreamReader(streamRes.body!)
+    await stream.read((buf) => buf.includes('connected'), 3000)
+
+    const logoutRes = await logout(owner)
+    expect(logoutRes.status).toBe(204)
+
+    const closed = await stream.waitForClose(5000)
+    expect(closed).toBe(true)
+  })
+
+  it('keeps a normal two-window connection open and delivering for a still-valid member', async () => {
+    const owner = await signUpAndGetCookie()
+    const teamId = await createTeam(owner)
+    const incidentId = await createIncident(owner, teamId)
+
+    const { cookie: member, email: memberEmail } = await signUpAndGetCookieWithEmail()
+    await addMember(owner, teamId, memberEmail)
+
+    const streamRes = await fetch(`${baseUrl}/api/v1/teams/${teamId}/incidents/${incidentId}/stream`, {
+      headers: { Cookie: member },
+    })
+    const stream = openStreamReader(streamRes.body!)
+    try {
+      await stream.read((buf) => buf.includes('connected'), 3000)
+
+      // Give at least one revalidation pass a chance to run (test config
+      // uses a short interval) — the connection should survive it, since
+      // nothing about this member's standing has changed.
+      await new Promise((resolve) => setTimeout(resolve, 500))
+
+      await postComment(owner, teamId, incidentId, 'still live after revalidation')
+      const after = await stream.read((buf) => buf.includes(`"incidentId":"${incidentId}"`), 3000)
+      expect(after).toContain(`data: {"incidentId":"${incidentId}"}`)
+    } finally {
+      await stream.close()
+    }
   })
 })

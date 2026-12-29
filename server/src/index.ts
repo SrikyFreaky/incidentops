@@ -1,4 +1,5 @@
 import { createApp } from './app'
+import { stopIncidentStreamRevalidation } from './realtime/incidentStream'
 import { startIncidentListener, stopIncidentListener } from './realtime/pgListener'
 
 const port = Number(process.env.PORT ?? 4000)
@@ -18,6 +19,7 @@ async function main() {
   // the database side.
   const shutdown = () => {
     server.close()
+    stopIncidentStreamRevalidation()
     stopIncidentListener().finally(() => process.exit(0))
   }
   process.on('SIGTERM', shutdown)

@@ -28,7 +28,21 @@ afterAll(async () => {
 })
 
 function fakeSubscriber() {
-  return { write: vi.fn() } as unknown as Response
+  return { write: vi.fn(), end: vi.fn() } as unknown as Response
+}
+
+// A minimal but real-shaped revocation context — the SSE revalidation
+// pass (incidentStream.ts) now runs for every subscriber regardless of
+// which test registered it, and checks a real session store + real
+// team/incident rows. Without this, that pass would see an incomplete
+// context, treat the subscriber as invalid, and evict it mid-test —
+// unrelated to what this test is actually exercising.
+function fakeSessionStore(userId: string) {
+  return {
+    get: (_sid: string, callback: (err: unknown, session?: { userId: string } | null) => void) => {
+      callback(null, { userId })
+    },
+  } as unknown as import('express').Request['sessionStore']
 }
 
 describe('incident listener reconnection', () => {
@@ -36,9 +50,25 @@ describe('incident listener reconnection', () => {
     const firstPid = await __getListenerBackendPidForTests()
     expect(firstPid).toBeDefined()
 
-    const incidentId = 'reconnect-test-incident'
+    const suffix = Date.now()
+    const user = await prisma.user.create({
+      data: { email: `pg-listener-${suffix}@example.com`, passwordHash: 'not-a-real-hash', displayName: 'PG Listener Tester' },
+    })
+    const team = await prisma.team.create({ data: { name: 'PG Listener Team' } })
+    await prisma.teamMembership.create({ data: { teamId: team.id, userId: user.id, role: 'ADMIN' } })
+    const incident = await prisma.incident.create({
+      data: { teamId: team.id, createdById: user.id, title: 'Reconnect test incident', severity: 'LOW' },
+    })
+    const incidentId = incident.id
+
     const res = fakeSubscriber()
-    subscribe(incidentId, res)
+    subscribe(incidentId, res, {
+      incidentId,
+      userId: user.id,
+      teamId: team.id,
+      sessionId: 'fake-session-id',
+      sessionStore: fakeSessionStore(user.id),
+    })
 
     try {
       // Simulate a dropped connection the listener didn't choose to
@@ -72,6 +102,10 @@ describe('incident listener reconnection', () => {
       expect(res.write).toHaveBeenCalledWith(`data: ${JSON.stringify({ incidentId })}\n\n`)
     } finally {
       unsubscribe(incidentId, res)
+      await prisma.incident.deleteMany({ where: { id: incidentId } })
+      await prisma.teamMembership.deleteMany({ where: { teamId: team.id } })
+      await prisma.team.deleteMany({ where: { id: team.id } })
+      await prisma.user.deleteMany({ where: { id: user.id } })
     }
   }, 15000)
 })
