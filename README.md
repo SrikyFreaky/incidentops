@@ -68,28 +68,37 @@ browser window — all backed by a real hosted Postgres database. See
 
 ### Tests
 
-- Server: 86 tests (`cd server && npm test`) — covers auth, team scoping
+- Server: 98 tests (`cd server && npm test`) — covers auth, team scoping
   (session → 401, non-member → 403, other team's resource → 404), role
   claiming/releasing including a real concurrent-request test against
   Postgres, comment idempotency, follow-up CRUD and FK cascade behavior,
-  the SSE broadcast path including a forced-reconnect test, and
+  the SSE broadcast path including a forced-reconnect test,
   structured-logging checks that confirm nothing sensitive is ever
-  logged.
-- End-to-end: 14 Playwright tests (`cd e2e && npm test`) — covers
+  logged, and team-membership management (admin-only add/role-change/
+  remove, a simulated concurrent-add race and a simulated concurrent
+  last-admin-demote/remove race run against real Postgres, and cleanup
+  of role claims/follow-up ownership on removal).
+- End-to-end: 17 Playwright tests (`cd e2e && npm test`) — covers
   optimistic UI + rollback, focus management, real-time propagation
   across two browser windows including reconnect/catch-up after a
-  dropped connection, filters/pagination/reload persistence, and the
-  observer-role read-only UI.
+  dropped connection, filters/pagination/reload persistence, the
+  observer-role read-only UI, and the admin-only team members view
+  (add/promote/remove, non-admin hiding, and self-demote state
+  consistency).
 - Client: no dedicated unit test suite yet — correctness there is
   covered by TypeScript (`cd client && npx tsc --noEmit`) and the e2e
   suite above.
 
 ### Known limitations / not built yet
 
-- No invite/join flow: creating a team makes you its sole admin, and
-  there's currently no way for a second account to join an existing team
-  through the UI. (Test/e2e setups work around this with a direct
-  database insert, not a real feature.)
+- No invite email: a team admin can add an existing account to the team
+  by email from the "Manage team" view (and change their role, or remove
+  them), but the target account has to already exist — there's no
+  sign-up-via-invite flow, so you can't invite someone who hasn't signed
+  up yet. Adding by email is also an implicit "does this email have an
+  account" oracle, available to any team admin — acceptable for a demo,
+  but a real product would rate-limit or avoid confirming that either
+  way.
 - No notifications (email/Slack/etc.) and no SLA tracking.
 - A single incident's timeline has no pagination or limit — it's fine at
   demo scale but would need one for an incident with a very long history.
@@ -159,6 +168,20 @@ simultaneous claims for the same incident+role can't both think they won)
 and a hand-written partial unique index (`WHERE "releasedAt" IS NULL`)
 enforcing at most one active holder per incident+role, which Prisma's
 schema language can't express declaratively.
+
+**Team membership management.** Adding a member attempts the insert
+directly and turns a unique-constraint violation into a clean 409,
+rather than checking-then-inserting (which would leave a race window
+between two simultaneous adds for the same person). Changing a role or
+removing a member runs inside a transaction holding a Postgres advisory
+lock scoped to the team, so two admins can't simultaneously demote/
+remove each other past the "a team needs at least one admin" guard —
+without that lock, each could pass the check before either commits.
+Removing a member also releases any active incident role claim they
+hold on that team's incidents and clears their ownership on any
+follow-up, in the same transaction, so a removed member never looks
+like they still hold a role or own an open follow-up on a team they're
+no longer on.
 
 **Follow-up actions.** A separate current-state table
 (`ActionItem`), not folded into the event log, because "what's the open

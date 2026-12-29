@@ -93,3 +93,21 @@ Daily log of what got built. Updated as I go.
       (idempotency), not just against the existing dev database
 - [x] README rewritten: current feature set, architecture/decisions,
       local setup, known limitations, 90-second demo script
+
+## Post-sprint addition — team membership management (2026-12-28)
+
+Built after the 30-day plan's Day 14 close-out, at explicit request —
+not part of the original scope, logged here for an honest history
+rather than folded into Day 14 above.
+
+- [x] Admin-only API to add an existing user to a team by email, change
+      a member's role, and remove a member — guarded against stranding a
+      team with zero admins
+- [x] Admin-only "Manage team" view on the client
+- [x] Hardened after a review caught real gaps: atomic add (no
+      check-then-insert race), an advisory lock around the last-admin
+      guard (closes a concurrent-demote/remove race), cleanup of active
+      role claims and follow-up ownership when a member is removed, and
+      a stale-admin-UI fix for self-demote/self-removal
+- [x] 12 new server tests (98 total) and 3 new e2e tests (17 total),
+      including simulated-concurrency tests run against real Postgres
