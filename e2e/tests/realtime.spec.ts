@@ -3,7 +3,7 @@ import { test, expect } from '@playwright/test'
 // Proves the plan's own "live update in two browser windows" requirement
 // for real — not an assumption, an actual second page in the same
 // session seeing changes made in the first, without a manual reload.
-test('comment, role claim, and delete all propagate live to a second window', async ({
+test('comment, role claim, and archive all propagate live to a second window', async ({
   page,
   context,
 }) => {

@@ -12,6 +12,9 @@ A small incident management tool for teams to track outages in real time.
 - Follow-up actions (with an owner and due date) get tracked separately
   from the main timeline and can be completed/reopened
 - Filtering, pagination, and local state survive a reload
+- Team admins manage who's on the team (add by email, change role, remove)
+- Admins can archive an incident instead of deleting it — its full
+  history stays intact, it just leaves the active list
 
 ## Why
 
@@ -133,6 +136,19 @@ browser window — all backed by a real hosted Postgres database. See
   incident updates over an already-open stream for up to 30 seconds
   before it's revoked — see
   [Bounded SSE revocation](#architecture-and-decisions) above.
+- No incident assignee, "My incidents," or unassigned queue —
+  coordination is entirely the commander/responder/observer role claims
+  plus follow-up owners, not a separate assignment system.
+- No search, sort, or saved views beyond the status/severity filters and
+  cursor-based load-more.
+- No deep-link routing to a specific incident's detail view — it's
+  reached by navigating there from the list within the same session, not
+  a shareable URL.
+- No AI/RAG features, similar-incident suggestions, attachments, comment
+  editing or deletion, webhook ingestion, runbooks, or postmortem export.
+- The public demo accounts are shared and read-mostly: anyone can mutate
+  that data, so don't archive the seeded incident, and use your own
+  account/team for throwaway experimentation (see the demo script above).
 
 ## Architecture and decisions
 
@@ -344,7 +360,7 @@ npm test
 ```
 
 There's also an end-to-end suite covering real-time updates across two
-browser windows (comment/role-claim/delete propagation, and reconnect
+browser windows (comment/role-claim/archive propagation, and reconnect
 catch-up after a dropped connection). It starts the client and server
 for you, so just make sure your local Postgres (and `server/.env`) are
 set up first:

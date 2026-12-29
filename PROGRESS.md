@@ -149,3 +149,45 @@ to these P0 items plus packaging; no new features.
 - [x] Resume bullets and a 2-3 minute walkthrough script
       (`docs/resume-bullets.md`) matching the final built-and-tested
       system — no users/adoption/instant-results claims
+
+## Day 16 — Final QA and freeze (2026-12-29)
+
+Buffer/freeze day: QA only, fix only what QA actually found, no new
+features. Full checklist run across repo truth, automated tests, manual
+browser QA (desktop, 375px mobile, keyboard), and production smoke.
+
+- [x] Repo truth: clean tree, linear history, no stale hard-delete/test-
+      count references, secret scan clean (only synthetic test fixtures
+      and documented placeholders)
+- [x] Automated verification: server 129/129, client typecheck + build
+      clean, e2e 17/17, fresh-DB migrate-deploy-and-seed run twice
+      against the shadow DB (idempotent — no pending migrations and no
+      duplicate rows on the second pass), real dev DB untouched
+- [x] Manual browser QA across desktop + 375px mobile + keyboard: auth,
+      team switching, role claiming (commander+responder same user,
+      observer exclusivity, admin bypass, resolved-incident block),
+      follow-up CRUD, archive confirm/admin-only/404-after, filter
+      empty-state, tab order — no real bugs found; two apparent issues
+      from the first QA pass turned out to be test-script mistakes, not
+      product bugs (confirmed by rereading the relevant source)
+- [x] One stale e2e test title fixed (said "delete", tested "archive")
+      — cosmetic, not a behavior change
+- [x] README audited top to bottom as a cold reader: added two missing
+      "what it does" bullets (team membership management, archive) and
+      five missing "known limitations" bullets (no assignee/My
+      incidents, no search/sort beyond filters, no deep-link routing,
+      no AI/attachments/comment-edit/webhooks/runbooks/postmortem,
+      shared-demo-is-mutable warning) that Day 15's README write-up had
+      missed; fixed one stale "delete propagation" wording in the local
+      test-running instructions
+- [x] Production smoke (non-mutating first, then one disposable
+      incident, archived and verified cleanup): health, both demo
+      logins, exactly one seeded incident visible to both, Manage team
+      visible to admin/absent in effect for member (403 on mutation),
+      timeline/roles/follow-ups/owner-picker-source correct, CORS
+      allowed/disallowed, SSE connects, clean logout both — all passed
+- [x] Local QA test data (10 throwaway accounts/teams) cleaned up from
+      the local dev database afterward
+- [x] Freeze decision: IncidentOps is feature-complete as portfolio
+      proof. Any AI/RAG work is a separate, standalone project — not
+      added here.
