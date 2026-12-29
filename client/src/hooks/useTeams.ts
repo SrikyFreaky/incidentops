@@ -43,7 +43,14 @@ export function useUpdateMemberRole(teamId: string) {
   return useMutation({
     mutationFn: ({ userId, role }: { userId: string; role: 'ADMIN' | 'MEMBER' }) =>
       teamsApi.updateMemberRole(teamId, userId, role),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: teamMembersQueryKey(teamId) }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: teamMembersQueryKey(teamId) })
+      // Also invalidates the teams list — if you just demoted yourself,
+      // `isTeamAdmin` is derived from that query, and without this it
+      // stays stale (showing admin-only controls you can no longer
+      // actually use) until something else happens to refetch it.
+      queryClient.invalidateQueries({ queryKey: teamsQueryKey })
+    },
   })
 }
 
@@ -51,6 +58,10 @@ export function useRemoveMember(teamId: string) {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: (userId: string) => teamsApi.removeMember(teamId, userId),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: teamMembersQueryKey(teamId) }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: teamMembersQueryKey(teamId) })
+      // Same reasoning as useUpdateMemberRole — covers self-removal.
+      queryClient.invalidateQueries({ queryKey: teamsQueryKey })
+    },
   })
 }

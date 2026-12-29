@@ -68,3 +68,38 @@ test('a non-admin member never sees the Manage team entry point', async ({ page,
   await expect(memberPage.getByRole('button', { name: 'Manage team' })).toHaveCount(0)
   await memberContext.close()
 })
+
+// Demoting yourself invalidates the teams list (not just the members
+// list), so `isTeamAdmin` recomputes and the admin-only Manage team view
+// kicks you back to the normal workspace instead of staying open with
+// stale admin state until a reload.
+test('self-demoting while another admin exists kicks you out of the Manage team view', async ({
+  page,
+  browser,
+}) => {
+  await signUpAndCreateIncident(page, 'self-demote-owner', 'Self-demote e2e incident')
+  await page.getByRole('button', { name: 'Back to incidents' }).click()
+
+  const otherContext = await browser.newContext()
+  const otherPage = await otherContext.newPage()
+  const otherAdminEmail = await signUpOnly(otherPage, 'self-demote-other-admin')
+
+  await page.getByRole('button', { name: 'Manage team' }).click()
+  await page.fill('#member-email', otherAdminEmail)
+  await page.selectOption('#member-role', 'ADMIN')
+  await Promise.all([
+    page.waitForResponse((r) => r.url().includes('/members') && r.request().method() === 'POST'),
+    page.click('button[type=submit]:has-text("Add member")'),
+  ])
+
+  const selfRow = page.locator('li', { hasText: 'you' })
+  await Promise.all([
+    page.waitForResponse((r) => r.url().includes('/members/') && r.request().method() === 'PATCH'),
+    selfRow.locator('select').selectOption('MEMBER'),
+  ])
+
+  await expect(page.getByRole('heading', { name: 'Team members' })).toHaveCount(0)
+  await expect(page.getByText('Report an incident')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Manage team' })).toHaveCount(0)
+  await otherContext.close()
+})
