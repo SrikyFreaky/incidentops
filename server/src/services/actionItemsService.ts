@@ -85,33 +85,36 @@ export async function createActionItem(
   return toActionItem(created)
 }
 
-async function findActionItemOrThrow(
-  teamId: string,
-  incidentId: string,
-  actionItemId: string,
-): Promise<DbActionItem> {
-  await assertIncidentInTeam(teamId, incidentId)
-
-  const item = await prisma.actionItem.findFirst({ where: { id: actionItemId, incidentId, teamId } })
-  if (!item) throw ApiError.notFound(`No follow-up with id ${actionItemId}.`)
-  return item
-}
+// Shared across complete/reopen for the same follow-up, so the two can't
+// race each other either (e.g. a complete and a reopen fired back to
+// back land in a defined order instead of interleaving mid-write).
+const ACTION_ITEM_LOCK_NAMESPACE = 'action-item-mutation'
 
 // Completing an already-completed item (or reopening an already-open
 // one) is a no-op, not an error — repeating the same action from a
 // retried request or a second click should never fail or double up the
-// timeline with a second FOLLOW_UP_COMPLETED/REOPENED event.
+// timeline with a second FOLLOW_UP_COMPLETED/REOPENED event. That no-op
+// check used to happen on a read taken before any lock or transaction,
+// so two concurrent "complete" calls could both see "not yet completed"
+// and both write — this moves the check inside the same advisory-locked
+// transaction as the write, so the second call sees the first's
+// already-committed result instead of racing it.
 export async function completeActionItem(
   teamId: string,
   incidentId: string,
   actionItemId: string,
   actorId: string,
 ): Promise<ActionItem> {
-  const existing = await findActionItemOrThrow(teamId, incidentId, actionItemId)
-  if (existing.completedAt) return toActionItem(existing)
+  await assertIncidentInTeam(teamId, incidentId)
 
   const updated = await prisma.$transaction(async (tx) => {
-    const item = await tx.actionItem.update({
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${ACTION_ITEM_LOCK_NAMESPACE}), hashtext(${actionItemId}))`
+
+    const item = await tx.actionItem.findFirst({ where: { id: actionItemId, incidentId, teamId } })
+    if (!item) throw ApiError.notFound(`No follow-up with id ${actionItemId}.`)
+    if (item.completedAt) return item
+
+    const completed = await tx.actionItem.update({
       where: { id: actionItemId },
       data: { completedAt: new Date() },
     })
@@ -120,12 +123,12 @@ export async function completeActionItem(
       data: {
         incidentId,
         type: 'FOLLOW_UP_COMPLETED',
-        message: `Follow-up completed: ${item.title}`,
+        message: `Follow-up completed: ${completed.title}`,
         actorId,
       },
     })
 
-    return item
+    return completed
   })
 
   return toActionItem(updated)
@@ -137,11 +140,16 @@ export async function reopenActionItem(
   actionItemId: string,
   actorId: string,
 ): Promise<ActionItem> {
-  const existing = await findActionItemOrThrow(teamId, incidentId, actionItemId)
-  if (!existing.completedAt) return toActionItem(existing)
+  await assertIncidentInTeam(teamId, incidentId)
 
   const updated = await prisma.$transaction(async (tx) => {
-    const item = await tx.actionItem.update({
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${ACTION_ITEM_LOCK_NAMESPACE}), hashtext(${actionItemId}))`
+
+    const item = await tx.actionItem.findFirst({ where: { id: actionItemId, incidentId, teamId } })
+    if (!item) throw ApiError.notFound(`No follow-up with id ${actionItemId}.`)
+    if (!item.completedAt) return item
+
+    const reopened = await tx.actionItem.update({
       where: { id: actionItemId },
       data: { completedAt: null },
     })
@@ -150,12 +158,12 @@ export async function reopenActionItem(
       data: {
         incidentId,
         type: 'FOLLOW_UP_REOPENED',
-        message: `Follow-up reopened: ${item.title}`,
+        message: `Follow-up reopened: ${reopened.title}`,
         actorId,
       },
     })
 
-    return item
+    return reopened
   })
 
   return toActionItem(updated)

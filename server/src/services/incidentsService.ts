@@ -7,6 +7,13 @@ import type { Incident, IncidentStatus, NewIncidentInput, Severity } from '../ty
 const DEFAULT_PAGE_SIZE = 20
 const MAX_PAGE_SIZE = 100
 
+// Shared by status and severity changes on the same incident, so a
+// concurrent status change and severity change on the same incident also
+// serialize against each other, not just against themselves — simplest
+// correct behavior, at the cost of blocking two logically-unrelated
+// writes on each other for the duration of one short transaction.
+const INCIDENT_MUTATION_LOCK_NAMESPACE = 'incident-mutation'
+
 export interface ListIncidentsParams {
   limit?: number
   cursor?: string
@@ -162,21 +169,33 @@ export async function getIncidentOrThrow(teamId: string, id: string): Promise<In
   return toIncident(incident)
 }
 
+// The read-check-write used to happen outside any lock: two concurrent
+// requests could both read the same `currentStatus`, both see the
+// transition as valid, and both write — producing two STATUS_CHANGED
+// events (one of them describing a transition that, by the time it
+// landed, was no longer the real one) or racing to resolve/reopen past
+// each other. Opening the transaction with an advisory lock scoped to
+// this incident serializes those attempts: the second one waits for the
+// first to commit, then re-reads the now-current status under the same
+// lock, so it either sees a legal transition from the *new* state or
+// correctly gets the same conflict a sequential retry would have gotten.
 export async function changeIncidentStatus(
   teamId: string,
   id: string,
   status: IncidentStatus,
   actorId: string,
 ): Promise<Incident> {
-  const existing = await prisma.incident.findFirst({ where: { id, teamId } })
-  if (!existing) throw ApiError.notFound(`No incident with id ${id}.`)
-
-  const currentStatus = toApiStatus(existing.status)
-  if (!isTransitionAllowed(currentStatus, status)) {
-    throw ApiError.conflict(`Cannot move an incident from ${currentStatus} to ${status}.`)
-  }
-
   const updated = await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${INCIDENT_MUTATION_LOCK_NAMESPACE}), hashtext(${id}))`
+
+    const existing = await tx.incident.findFirst({ where: { id, teamId } })
+    if (!existing) throw ApiError.notFound(`No incident with id ${id}.`)
+
+    const currentStatus = toApiStatus(existing.status)
+    if (!isTransitionAllowed(currentStatus, status)) {
+      throw ApiError.conflict(`Cannot move an incident from ${currentStatus} to ${status}.`)
+    }
+
     const incident = await tx.incident.update({
       where: { id },
       data: {
@@ -200,22 +219,29 @@ export async function changeIncidentStatus(
   return toIncident(updated)
 }
 
+// Same race, same fix, as changeIncidentStatus above — the no-op check
+// (re-submitting the currently-selected severity) now also happens under
+// the lock, so a concurrent duplicate request sees the already-applied
+// change and no-ops instead of racing to create a second SEVERITY_CHANGED
+// event.
 export async function changeIncidentSeverity(
   teamId: string,
   id: string,
   severity: Severity,
   actorId: string,
 ): Promise<Incident> {
-  const existing = await prisma.incident.findFirst({ where: { id, teamId } })
-  if (!existing) throw ApiError.notFound(`No incident with id ${id}.`)
-
-  const currentSeverity = toApiSeverity(existing.severity)
-  // Same-value is a no-op: no update, and critically no duplicate
-  // SEVERITY_CHANGED event — re-submitting the form with the current
-  // value already selected shouldn't pollute the timeline.
-  if (currentSeverity === severity) return toIncident(existing)
-
   const updated = await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${INCIDENT_MUTATION_LOCK_NAMESPACE}), hashtext(${id}))`
+
+    const existing = await tx.incident.findFirst({ where: { id, teamId } })
+    if (!existing) throw ApiError.notFound(`No incident with id ${id}.`)
+
+    const currentSeverity = toApiSeverity(existing.severity)
+    // Same-value is a no-op: no update, and critically no duplicate
+    // SEVERITY_CHANGED event — re-submitting the form with the current
+    // value already selected shouldn't pollute the timeline.
+    if (currentSeverity === severity) return existing
+
     const incident = await tx.incident.update({
       where: { id },
       data: { severity: toDbSeverity(severity) },

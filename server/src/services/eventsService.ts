@@ -1,7 +1,12 @@
+import { Prisma } from '@prisma/client'
 import type { IncidentEvent as DbIncidentEvent, IncidentEventType as DbEventType } from '@prisma/client'
 import { prisma } from '../db'
 import { ApiError } from '../errors'
 import type { IncidentEvent, IncidentEventType } from '../types'
+
+function isUniqueConstraintViolation(err: unknown): boolean {
+  return err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002'
+}
 
 function toApiEventType(type: DbEventType): IncidentEventType {
   return type.toLowerCase() as IncidentEventType
@@ -43,6 +48,13 @@ export interface CreateCommentResult {
   replayed: boolean
 }
 
+function resolveAgainstExisting(existing: DbIncidentEvent, message: string): CreateCommentResult {
+  if (existing.message !== message) {
+    throw ApiError.conflict('This idempotency key was already used with a different comment.')
+  }
+  return { event: toEvent(existing), replayed: true }
+}
+
 export async function createComment(
   teamId: string,
   incidentId: string,
@@ -57,23 +69,34 @@ export async function createComment(
       where: { incidentId_idempotencyKey: { incidentId, idempotencyKey } },
     })
 
-    if (existing) {
-      if (existing.message !== message) {
-        throw ApiError.conflict('This idempotency key was already used with a different comment.')
-      }
-      return { event: toEvent(existing), replayed: true }
-    }
+    if (existing) return resolveAgainstExisting(existing, message)
   }
 
-  const created = await prisma.incidentEvent.create({
-    data: {
-      incidentId,
-      type: 'COMMENT',
-      message,
-      actorId,
-      idempotencyKey,
-    },
-  })
+  try {
+    const created = await prisma.incidentEvent.create({
+      data: {
+        incidentId,
+        type: 'COMMENT',
+        message,
+        actorId,
+        idempotencyKey,
+      },
+    })
 
-  return { event: toEvent(created), replayed: false }
+    return { event: toEvent(created), replayed: false }
+  } catch (err) {
+    // Lost a race against a concurrent request using the same
+    // idempotency key — the check above saw no existing row, but by the
+    // time this insert ran, the other request's had already committed.
+    // The unique index is the actual source of truth here; re-read what
+    // it let through and resolve against that the same way the earlier
+    // check would have, instead of surfacing this as a 500.
+    if (idempotencyKey && isUniqueConstraintViolation(err)) {
+      const existing = await prisma.incidentEvent.findUniqueOrThrow({
+        where: { incidentId_idempotencyKey: { incidentId, idempotencyKey } },
+      })
+      return resolveAgainstExisting(existing, message)
+    }
+    throw err
+  }
 }

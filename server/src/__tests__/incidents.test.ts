@@ -536,6 +536,39 @@ describe('incidents (team-scoped)', () => {
     expect(res.body.status).toBe('investigating')
   })
 
+  it('lets exactly one of two simultaneous status changes land, with no duplicate timeline event', async () => {
+    const owner = request.agent(app)
+    await signUpAndLogIn(owner)
+    const teamId = await createTeamAs(owner)
+    const created = await owner
+      .post(`/api/v1/teams/${teamId}/incidents`)
+      .send({ title: 'Concurrent status change test', description: '', severity: 'medium' })
+    const incidentId = created.body.id
+
+    const second = request.agent(app)
+    const memberEmail = await signUpAndLogIn(second)
+    await addMemberDirectly(teamId, memberEmail)
+
+    // Both requests race to resolve the same open incident directly —
+    // a legal transition either way, so without the advisory lock both
+    // could read "open" before either commits and both would succeed,
+    // producing two STATUS_CHANGED events for what's really one change.
+    const [a, b] = await Promise.all([
+      owner.patch(`/api/v1/teams/${teamId}/incidents/${incidentId}/status`).send({ status: 'resolved' }),
+      second.patch(`/api/v1/teams/${teamId}/incidents/${incidentId}/status`).send({ status: 'resolved' }),
+    ])
+
+    const statuses = [a.status, b.status].sort()
+    expect(statuses).toEqual([200, 409])
+
+    const events = await owner.get(`/api/v1/teams/${teamId}/incidents/${incidentId}/events`)
+    const statusEvents = events.body.items.filter((e: { type: string }) => e.type === 'status_changed')
+    expect(statusEvents).toHaveLength(1)
+
+    const incident = await owner.get(`/api/v1/teams/${teamId}/incidents/${incidentId}`)
+    expect(incident.body.status).toBe('resolved')
+  })
+
   it('flags viewerIsActiveObserver on the list endpoint only for the viewer\'s own active observer claim', async () => {
     const adminAgent = request.agent(app)
     const adminEmail = await signUpAndLogIn(adminAgent)
@@ -880,6 +913,71 @@ describe('incident timeline events', () => {
       .send({ message: 'a different message', idempotencyKey: 'key-2' })
 
     expect(conflict.status).toBe(409)
+  })
+
+  it('resolves a concurrent same-key, same-message replay cleanly instead of a 500', async () => {
+    const owner = request.agent(app)
+    await signUpAndLogIn(owner)
+    const teamId = await createTeamAs(owner)
+    const created = await owner
+      .post(`/api/v1/teams/${teamId}/incidents`)
+      .send({ title: 'Concurrent idempotency same-message test', description: '', severity: 'low' })
+    const incidentId = created.body.id
+
+    const second = request.agent(app)
+    const memberEmail = await signUpAndLogIn(second)
+    await addMemberDirectly(teamId, memberEmail)
+
+    // Both requests see no existing row for this key at the same time —
+    // only one insert can win the unique constraint; the loser used to
+    // surface that as an unhandled 500 instead of resolving against the
+    // winner's row the same way a sequential retry would.
+    const [a, b] = await Promise.all([
+      owner
+        .post(`/api/v1/teams/${teamId}/incidents/${incidentId}/events`)
+        .send({ message: 'racing the same key', idempotencyKey: 'concurrent-key-same' }),
+      second
+        .post(`/api/v1/teams/${teamId}/incidents/${incidentId}/events`)
+        .send({ message: 'racing the same key', idempotencyKey: 'concurrent-key-same' }),
+    ])
+
+    const statuses = [a.status, b.status].sort()
+    expect(statuses).toEqual([200, 201])
+    expect(a.body.id).toBe(b.body.id)
+
+    const events = await owner.get(`/api/v1/teams/${teamId}/incidents/${incidentId}/events`)
+    const comments = events.body.items.filter((e: { type: string }) => e.type === 'comment')
+    expect(comments).toHaveLength(1)
+  })
+
+  it('resolves a concurrent same-key, different-message race as a clean 409, not a 500', async () => {
+    const owner = request.agent(app)
+    await signUpAndLogIn(owner)
+    const teamId = await createTeamAs(owner)
+    const created = await owner
+      .post(`/api/v1/teams/${teamId}/incidents`)
+      .send({ title: 'Concurrent idempotency conflict test', description: '', severity: 'low' })
+    const incidentId = created.body.id
+
+    const second = request.agent(app)
+    const memberEmail = await signUpAndLogIn(second)
+    await addMemberDirectly(teamId, memberEmail)
+
+    const [a, b] = await Promise.all([
+      owner
+        .post(`/api/v1/teams/${teamId}/incidents/${incidentId}/events`)
+        .send({ message: 'message A', idempotencyKey: 'concurrent-key-diff' }),
+      second
+        .post(`/api/v1/teams/${teamId}/incidents/${incidentId}/events`)
+        .send({ message: 'message B', idempotencyKey: 'concurrent-key-diff' }),
+    ])
+
+    const statuses = [a.status, b.status].sort()
+    expect(statuses).toEqual([201, 409])
+
+    const events = await owner.get(`/api/v1/teams/${teamId}/incidents/${incidentId}/events`)
+    const comments = events.body.items.filter((e: { type: string }) => e.type === 'comment')
+    expect(comments).toHaveLength(1)
   })
 })
 
@@ -1361,6 +1459,36 @@ describe('incident severity changes', () => {
     expect(types).toEqual(['created'])
   })
 
+  it('does not duplicate a SEVERITY_CHANGED event when two requests race to set the same new value', async () => {
+    const owner = request.agent(app)
+    await signUpAndLogIn(owner)
+    const teamId = await createTeamAs(owner)
+    const created = await owner
+      .post(`/api/v1/teams/${teamId}/incidents`)
+      .send({ title: 'Concurrent severity change test', description: '', severity: 'low' })
+    const incidentId = created.body.id
+
+    const second = request.agent(app)
+    const memberEmail = await signUpAndLogIn(second)
+    await addMemberDirectly(teamId, memberEmail)
+
+    const [a, b] = await Promise.all([
+      owner.patch(`/api/v1/teams/${teamId}/incidents/${incidentId}/severity`).send({ severity: 'critical' }),
+      second.patch(`/api/v1/teams/${teamId}/incidents/${incidentId}/severity`).send({ severity: 'critical' }),
+    ])
+
+    // Both are legal (severity changes aren't transition-gated), so both
+    // succeed — the race is specifically about whether the second one,
+    // landing after the first already applied the same value, correctly
+    // no-ops instead of writing a second event.
+    expect(a.status).toBe(200)
+    expect(b.status).toBe(200)
+
+    const events = await owner.get(`/api/v1/teams/${teamId}/incidents/${incidentId}/events`)
+    const severityEvents = events.body.items.filter((e: { type: string }) => e.type === 'severity_changed')
+    expect(severityEvents).toHaveLength(1)
+  })
+
   it('blocks an active observer from changing severity with 403, but a team admin can', async () => {
     const admin = request.agent(app)
     await signUpAndLogIn(admin)
@@ -1543,6 +1671,40 @@ describe('follow-up actions', () => {
     expect(second.body.completedAt).toBe(first.body.completedAt)
 
     const events = await agent.get(`/api/v1/teams/${teamId}/incidents/${incidentId}/events`)
+    const completedEvents = events.body.items.filter(
+      (e: { type: string }) => e.type === 'follow_up_completed',
+    )
+    expect(completedEvents).toHaveLength(1)
+  })
+
+  it('does not duplicate the timeline event when two requests race to complete the same follow-up', async () => {
+    const owner = request.agent(app)
+    await signUpAndLogIn(owner)
+    const teamId = await createTeamAs(owner)
+    const created = await owner
+      .post(`/api/v1/teams/${teamId}/incidents`)
+      .send({ title: 'Concurrent follow-up complete test', description: '', severity: 'low' })
+    const incidentId = created.body.id
+    const item = await owner
+      .post(`/api/v1/teams/${teamId}/incidents/${incidentId}/action-items`)
+      .send({ title: 'Complete me concurrently' })
+
+    const second = request.agent(app)
+    const memberEmail = await signUpAndLogIn(second)
+    await addMemberDirectly(teamId, memberEmail)
+
+    const [a, b] = await Promise.all([
+      owner.post(`/api/v1/teams/${teamId}/incidents/${incidentId}/action-items/${item.body.id}/complete`),
+      second.post(`/api/v1/teams/${teamId}/incidents/${incidentId}/action-items/${item.body.id}/complete`),
+    ])
+
+    // Completing is idempotent by design (see the test above) — both
+    // requests succeed either way; what the lock actually guarantees is
+    // that only one of them is the one that writes the event.
+    expect(a.status).toBe(200)
+    expect(b.status).toBe(200)
+
+    const events = await owner.get(`/api/v1/teams/${teamId}/incidents/${incidentId}/events`)
     const completedEvents = events.body.items.filter(
       (e: { type: string }) => e.type === 'follow_up_completed',
     )
