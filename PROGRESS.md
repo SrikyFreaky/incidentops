@@ -57,3 +57,39 @@ Daily log of what got built. Updated as I go.
 - [x] Handle reconnects (verified: offline -> online catches up on missed changes)
 - [x] Duplicate/out-of-order delivery handled by construction (refetch-on-signal, not payload trust)
 - [x] Database stays the source of truth throughout
+
+## Day 12
+- [x] Server-side status/severity filtering, cursor pagination with load-more
+- [x] Loading/error state gaps audited and fixed; role release gated by permission
+- [x] Form input preserved across a failed mutation instead of being cleared
+- [x] Focus managed on navigation between the list and detail views
+- [x] Playwright e2e coverage for filters, pagination, and reload persistence
+
+## Day 13
+- [x] Follow-up actions (owner, due date, complete/reopen), tracked separately
+      from the timeline with their own timeline events
+- [x] Optimistic comment posting with rollback on failure
+- [x] Observer role is read-only end to end — enforced server-side and in
+      both the list and detail views, including a concurrency test closing
+      the "two observers claim at once" race with a Postgres advisory lock
+- [x] Flaky real-time e2e test root-caused (resource contention under
+      parallel workers, not a synchronization bug) and fixed
+- [x] Full server + e2e suites green; verified against the live deployed
+      app, not just locally
+
+## Day 14
+- [x] Declared the `session` table in Prisma (matching the existing
+      hand-written migration exactly) so a future `migrate dev` can't
+      propose dropping it
+- [x] Replaced the single-instance-only in-memory real-time broadcast with
+      Postgres `LISTEN`/`NOTIFY` pub/sub — verified with a test that kills
+      the listener's connection mid-run and confirms it reconnects and
+      keeps delivering
+- [x] Structured, secret-free request/error logging
+- [x] Seed data covers two demo accounts (admin + member) so multi-person
+      features (owner picker, observer mode) are visible without a
+      workaround
+- [x] Migrations and seed verified from a clean database twice in a row
+      (idempotency), not just against the existing dev database
+- [x] README rewritten: current feature set, architecture/decisions,
+      local setup, known limitations, 90-second demo script
