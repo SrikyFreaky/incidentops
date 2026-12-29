@@ -1,4 +1,5 @@
 import { prisma } from '../db'
+import { ApiError } from '../errors'
 
 export interface Team {
   id: string
@@ -44,10 +45,6 @@ export interface TeamMember {
   role: 'ADMIN' | 'MEMBER'
 }
 
-// Exists only so the follow-up create form can offer an owner picker
-// scoped to real teammates — deliberately not a general member-
-// management surface: no invite, remove, or role-edit endpoint accompanies
-// this, and none should be added just because this list exists.
 export async function listTeamMembers(teamId: string): Promise<TeamMember[]> {
   const memberships = await prisma.teamMembership.findMany({
     where: { teamId },
@@ -61,4 +58,76 @@ export async function listTeamMembers(teamId: string): Promise<TeamMember[]> {
     displayName: m.user.displayName,
     role: m.role,
   }))
+}
+
+// Adds an existing user (by email) to a team — there's no invite/signup
+// flow, so the target account must already exist. Only a team ADMIN may
+// call this (enforced by the route, not here).
+export async function addTeamMember(
+  teamId: string,
+  email: string,
+  role: 'ADMIN' | 'MEMBER',
+): Promise<TeamMember> {
+  const user = await prisma.user.findUnique({ where: { email } })
+  if (!user) {
+    throw ApiError.notFound('No account found with that email. They need to sign up first.')
+  }
+
+  const existing = await prisma.teamMembership.findUnique({
+    where: { teamId_userId: { teamId, userId: user.id } },
+  })
+  if (existing) {
+    throw ApiError.conflict('That person is already on this team.')
+  }
+
+  await prisma.teamMembership.create({ data: { teamId, userId: user.id, role } })
+  return { id: user.id, email: user.email, displayName: user.displayName, role }
+}
+
+async function assertNotLastAdmin(teamId: string, userId: string) {
+  const adminCount = await prisma.teamMembership.count({ where: { teamId, role: 'ADMIN' } })
+  const membership = await prisma.teamMembership.findUnique({
+    where: { teamId_userId: { teamId, userId } },
+  })
+  if (membership?.role === 'ADMIN' && adminCount <= 1) {
+    throw ApiError.conflict('A team needs at least one admin — promote someone else first.')
+  }
+}
+
+export async function updateMemberRole(
+  teamId: string,
+  userId: string,
+  role: 'ADMIN' | 'MEMBER',
+): Promise<TeamMember> {
+  const membership = await prisma.teamMembership.findUnique({
+    where: { teamId_userId: { teamId, userId } },
+    include: { user: true },
+  })
+  if (!membership) {
+    throw ApiError.notFound('That person is not on this team.')
+  }
+
+  if (role === 'MEMBER') {
+    await assertNotLastAdmin(teamId, userId)
+  }
+
+  await prisma.teamMembership.update({
+    where: { teamId_userId: { teamId, userId } },
+    data: { role },
+  })
+
+  return { id: membership.user.id, email: membership.user.email, displayName: membership.user.displayName, role }
+}
+
+export async function removeMember(teamId: string, userId: string): Promise<void> {
+  const membership = await prisma.teamMembership.findUnique({
+    where: { teamId_userId: { teamId, userId } },
+  })
+  if (!membership) {
+    throw ApiError.notFound('That person is not on this team.')
+  }
+
+  await assertNotLastAdmin(teamId, userId)
+
+  await prisma.teamMembership.delete({ where: { teamId_userId: { teamId, userId } } })
 }

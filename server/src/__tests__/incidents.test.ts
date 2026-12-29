@@ -196,6 +196,130 @@ describe('teams', () => {
     const res = await outsider.get(`/api/v1/teams/${teamId}/members`)
     expect(res.status).toBe(403)
   })
+
+  it('lets an admin add an existing user to the team by email', async () => {
+    const admin = request.agent(app)
+    await signUpAndLogIn(admin)
+    const teamId = await createTeamAs(admin)
+
+    const toAdd = request.agent(app)
+    const toAddEmail = await signUpAndLogIn(toAdd)
+
+    const res = await admin.post(`/api/v1/teams/${teamId}/members`).send({ email: toAddEmail })
+    expect(res.status).toBe(201)
+    expect(res.body).toMatchObject({ email: toAddEmail, role: 'MEMBER' })
+
+    const list = await admin.get(`/api/v1/teams/${teamId}/members`)
+    expect(list.body.items).toHaveLength(2)
+  })
+
+  it('rejects a non-admin adding a member with 403', async () => {
+    const admin = request.agent(app)
+    await signUpAndLogIn(admin)
+    const teamId = await createTeamAs(admin)
+
+    const member = request.agent(app)
+    const memberEmail = await signUpAndLogIn(member)
+    await addMemberDirectly(teamId, memberEmail)
+
+    const thirdPerson = request.agent(app)
+    const thirdEmail = await signUpAndLogIn(thirdPerson)
+
+    const res = await member.post(`/api/v1/teams/${teamId}/members`).send({ email: thirdEmail })
+    expect(res.status).toBe(403)
+  })
+
+  it('rejects adding a member by an email with no account with 404', async () => {
+    const admin = request.agent(app)
+    await signUpAndLogIn(admin)
+    const teamId = await createTeamAs(admin)
+
+    const res = await admin.post(`/api/v1/teams/${teamId}/members`).send({ email: 'nobody@example.com' })
+    expect(res.status).toBe(404)
+  })
+
+  it('rejects adding someone who is already a member with 409', async () => {
+    const admin = request.agent(app)
+    await signUpAndLogIn(admin)
+    const teamId = await createTeamAs(admin)
+
+    const member = request.agent(app)
+    const memberEmail = await signUpAndLogIn(member)
+    await addMemberDirectly(teamId, memberEmail)
+
+    const res = await admin.post(`/api/v1/teams/${teamId}/members`).send({ email: memberEmail })
+    expect(res.status).toBe(409)
+  })
+
+  it('lets an admin change a member role', async () => {
+    const admin = request.agent(app)
+    await signUpAndLogIn(admin)
+    const teamId = await createTeamAs(admin)
+
+    const member = request.agent(app)
+    const memberEmail = await signUpAndLogIn(member)
+    await addMemberDirectly(teamId, memberEmail)
+    const memberUser = await prisma.user.findUniqueOrThrow({ where: { email: memberEmail } })
+
+    const res = await admin
+      .patch(`/api/v1/teams/${teamId}/members/${memberUser.id}`)
+      .send({ role: 'ADMIN' })
+    expect(res.status).toBe(200)
+    expect(res.body).toMatchObject({ role: 'ADMIN' })
+  })
+
+  it('refuses to demote the last remaining admin with 409', async () => {
+    const admin = request.agent(app)
+    await signUpAndLogIn(admin)
+    const teamId = await createTeamAs(admin)
+    const adminMembership = await prisma.teamMembership.findFirstOrThrow({ where: { teamId, role: 'ADMIN' } })
+
+    const res = await admin
+      .patch(`/api/v1/teams/${teamId}/members/${adminMembership.userId}`)
+      .send({ role: 'MEMBER' })
+    expect(res.status).toBe(409)
+  })
+
+  it('refuses to remove the last remaining admin with 409', async () => {
+    const admin = request.agent(app)
+    await signUpAndLogIn(admin)
+    const teamId = await createTeamAs(admin)
+    const adminMembership = await prisma.teamMembership.findFirstOrThrow({ where: { teamId, role: 'ADMIN' } })
+
+    const res = await admin.delete(`/api/v1/teams/${teamId}/members/${adminMembership.userId}`)
+    expect(res.status).toBe(409)
+  })
+
+  it('lets an admin remove a member', async () => {
+    const admin = request.agent(app)
+    await signUpAndLogIn(admin)
+    const teamId = await createTeamAs(admin)
+
+    const member = request.agent(app)
+    const memberEmail = await signUpAndLogIn(member)
+    await addMemberDirectly(teamId, memberEmail)
+    const memberUser = await prisma.user.findUniqueOrThrow({ where: { email: memberEmail } })
+
+    const res = await admin.delete(`/api/v1/teams/${teamId}/members/${memberUser.id}`)
+    expect(res.status).toBe(204)
+
+    const list = await admin.get(`/api/v1/teams/${teamId}/members`)
+    expect(list.body.items).toHaveLength(1)
+  })
+
+  it('rejects a non-admin removing a member with 403', async () => {
+    const admin = request.agent(app)
+    await signUpAndLogIn(admin)
+    const teamId = await createTeamAs(admin)
+
+    const member = request.agent(app)
+    const memberEmail = await signUpAndLogIn(member)
+    await addMemberDirectly(teamId, memberEmail)
+    const memberUser = await prisma.user.findUniqueOrThrow({ where: { email: memberEmail } })
+
+    const res = await member.delete(`/api/v1/teams/${teamId}/members/${memberUser.id}`)
+    expect(res.status).toBe(403)
+  })
 })
 
 describe('incidents (team-scoped)', () => {
