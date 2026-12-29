@@ -111,3 +111,41 @@ rather than folded into Day 14 above.
       a stale-admin-UI fix for self-demote/self-removal
 - [x] 12 new server tests (98 total) and 3 new e2e tests (17 total),
       including simulated-concurrency tests run against real Postgres
+
+## Day 15 — P0 hardening + publish (2026-12-29)
+
+Driven by a security-audit pass on the existing codebase. Scope fenced
+to these P0 items plus packaging; no new features.
+
+- [x] Exact-origin allowlist (`CLIENT_ORIGINS`) replacing
+      reflect-any-origin CORS, fails closed in production; separate
+      Origin/Referer check on every mutating route (Referer only stands
+      in when Origin is absent and itself matches the allowlist)
+- [x] Auth hardening: IP+email-keyed rate limiting on login/signup
+      (correct behind Render's trust proxy, verified not spoofable via
+      forwarded headers), session regeneration on login/signup (old
+      session id verified invalid afterward), logout clears the cookie
+      as well as destroying the session, timing-safe missing-vs-wrong-
+      password handling via a dummy bcrypt compare
+- [x] Bounded (≤30s) SSE revalidation: an open stream now periodically
+      re-checks session and team membership and closes itself if either
+      is no longer valid; timer verified to actually stop on shutdown
+- [x] Closed remaining concurrency races: status/severity changes and
+      follow-up complete/reopen now run inside an advisory-lock-guarded
+      transaction; comment idempotency's concurrent-same-key race now
+      returns the original row or a 409 instead of a 500 — all verified
+      with real concurrent-request tests against Postgres
+- [x] Soft-delete/archive: incidents are archived (`deletedAt`/
+      `deletedById`), never hard-deleted — history (events, role
+      claims, follow-ups) survives; archived incidents 404 everywhere
+      except they disappear from the list; admin-only, idempotent on
+      repeat archive
+- [x] 31 new server tests (129 total); e2e suite updated for
+      archive (still 17 total, one test's assertions changed)
+- [x] README: live demo + screenshot near the top, exact final test
+      counts, demo-cleanup warning on the 90-second script, new
+      architecture/decisions paragraphs for all of the above, known
+      limitations reviewed for staleness
+- [x] Resume bullets and a 2-3 minute walkthrough script
+      (`docs/resume-bullets.md`) matching the final built-and-tested
+      system — no users/adoption/instant-results claims

@@ -19,6 +19,8 @@ Most incident tools are either too heavy (PagerDuty, big Slack integrations)
 or just a spreadsheet. This is a smaller, focused version that only does the
 timeline + roles + live updates + follow-ups part.
 
+![Incident detail view showing the timeline, per-incident role claims (commander/responder/observer), severity controls, and the follow-up form](docs/screenshot.png)
+
 ## Live demo
 
 - App: https://incidentops-client.onrender.com
@@ -51,6 +53,14 @@ wake up.
    are read-only by design.
 6. Log out of both.
 
+This walks through the live demo above, which is shared and read-mostly:
+avoid creating throwaway incidents/teams there, and don't archive the
+seeded demo incident — archiving is permanent in the sense that it
+removes the incident from the list for everyone watching that demo. If
+you want to poke at mutations more freely (archiving, team membership
+changes, etc.), sign up your own account and team instead of using the
+shared demo logins.
+
 ## Stack
 
 - React + Vite + TypeScript (frontend)
@@ -68,23 +78,34 @@ browser window — all backed by a real hosted Postgres database. See
 
 ### Tests
 
-- Server: 98 tests (`cd server && npm test`) — covers auth, team scoping
+- Server: 129 tests (`cd server && npm test`) — covers auth, team scoping
   (session → 401, non-member → 403, other team's resource → 404), role
   claiming/releasing including a real concurrent-request test against
-  Postgres, comment idempotency, follow-up CRUD and FK cascade behavior,
-  the SSE broadcast path including a forced-reconnect test,
-  structured-logging checks that confirm nothing sensitive is ever
-  logged, and team-membership management (admin-only add/role-change/
-  remove, a simulated concurrent-add race and a simulated concurrent
-  last-admin-demote/remove race run against real Postgres, and cleanup
-  of role claims/follow-up ownership on removal).
+  Postgres, comment idempotency (including concurrent same-key requests),
+  follow-up CRUD, soft-delete/archive behavior (admin-only, member
+  blocked, archived incidents 404 across every sub-resource, history
+  retained), concurrent status/severity/follow-up-completion races run
+  against real Postgres, the SSE broadcast path including a
+  forced-reconnect test and the 30-second revalidation lifecycle
+  (removed-member and logged-out-session streams closing, the timer
+  actually stopping on shutdown), the CORS/Origin allowlist (allowed,
+  disallowed, missing-origin, production fail-closed, Referer-can't-
+  bypass-Origin), auth hardening (rate limiting including behind a
+  trusted reverse proxy, session regeneration including that the old
+  session id stops working, logout cookie-clearing, timing-safe
+  missing-vs-wrong-password), structured-logging checks that confirm
+  nothing sensitive is ever logged, and team-membership management
+  (admin-only add/role-change/remove, a simulated concurrent-add race
+  and a simulated concurrent last-admin-demote/remove race run against
+  real Postgres, and cleanup of role claims/follow-up ownership on
+  removal).
 - End-to-end: 17 Playwright tests (`cd e2e && npm test`) — covers
   optimistic UI + rollback, focus management, real-time propagation
   across two browser windows including reconnect/catch-up after a
-  dropped connection, filters/pagination/reload persistence, the
-  observer-role read-only UI, and the admin-only team members view
-  (add/promote/remove, non-admin hiding, and self-demote state
-  consistency).
+  dropped connection and archive propagation, filters/pagination/reload
+  persistence, the observer-role read-only UI, and the admin-only team
+  members view (add/promote/remove, non-admin hiding, and self-demote
+  state consistency).
 - Client: no dedicated unit test suite yet — correctness there is
   covered by TypeScript (`cd client && npx tsc --noEmit`) and the e2e
   suite above.
@@ -108,6 +129,10 @@ browser window — all backed by a real hosted Postgres database. See
   guaranteed, ordered delivery of every event — see
   [Real-time updates](#real-time-updates) below for why that's a
   deliberate choice, not a gap.
+- A removed team member or a logged-out session can keep receiving live
+  incident updates over an already-open stream for up to 30 seconds
+  before it's revoked — see
+  [Bounded SSE revocation](#architecture-and-decisions) above.
 
 ## Architecture and decisions
 
@@ -183,6 +208,71 @@ follow-up, in the same transaction, so a removed member never looks
 like they still hold a role or own an open follow-up on a team they're
 no longer on.
 
+**Status/severity/follow-up concurrency.** Changing an incident's status
+or severity, or completing/reopening a follow-up, runs inside a
+transaction holding a Postgres advisory lock scoped to the incident (or
+the follow-up), so two simultaneous requests for the same change can't
+both read the old state, both decide it's a real transition, and both
+write a duplicate timeline event. The lock also turns a redundant
+concurrent request (e.g. two clicks landing at once) into a clean no-op
+rather than a second event or a 500. Comment idempotency uses a
+different pattern for the same problem: two concurrent requests with the
+same idempotency key both attempt the insert, the unique constraint
+rejects whichever loses the race, and that one refetches and returns the
+winner's row (same response as the winner if the message matches, a 409
+if it doesn't) instead of erroring out.
+
+**Soft-delete/archive.** Incidents are never actually deleted. Archiving
+sets `deletedAt`/`deletedById` on the row instead of a hard delete, so
+the timeline, role-claim history, and follow-ups all survive — the audit
+trail an incident leaves behind outlives the incident being "closed out"
+of the active list. Every read path (list, detail, events, roles,
+follow-ups, the SSE stream) filters out archived incidents, so an
+archived incident disappears from the list and 404s everywhere else,
+without anyone needing to also go delete its related rows. Archiving is
+admin-only; the underlying write is an `updateMany` scoped to
+`deletedAt: null`, which doubles as the concurrency guard — a second,
+simultaneous archive attempt (or a repeat archive of an already-archived
+incident) just matches zero rows and 404s, rather than erroring or
+double-writing.
+
+**CORS and CSRF.** The API used to reflect any Origin header back with
+`credentials: true` — convenient in dev, but it meant any site could make
+a credentialed cross-origin request and have the browser trust the
+response. It now checks every browser-sent origin (cross-origin CORS
+requests, and the Origin/Referer header on every mutating request)
+against an exact allowlist (`CLIENT_ORIGINS`), and refuses to start in
+production if that allowlist isn't set. The second check matters
+separately from CORS: CORS only stops a cross-site page from *reading*
+a response, not from *sending* a simple credentialed POST in the first
+place — the Origin check on mutating routes closes that gap.
+
+**Auth hardening.** Login/signup are rate-limited (by IP + the attempted
+email, so one brute-forced account on a shared IP doesn't lock out
+everyone else on it). Both regenerate the session id before trusting the
+request enough to set `userId` on it, closing a session-fixation window
+where a pre-existing (possibly attacker-supplied) session cookie could
+otherwise just become an authenticated one in place. Logging out clears
+the cookie as well as destroying the session server-side. A login
+attempt for an email with no account now still runs a full bcrypt
+compare (against a fixed, non-credential dummy hash) before responding,
+so "no such email" and "wrong password" take the same time and return
+the same response — without this, the faster response on a nonexistent
+email would let an attacker enumerate which emails have accounts purely
+from timing.
+
+**Bounded SSE revocation.** An already-open incident stream doesn't
+automatically learn about a logout or a team-membership removal that
+happens after it connects — the session it captured at connect time is a
+snapshot, and the connection itself isn't told "the thing you were
+watching is now off-limits." Every open stream now periodically
+re-validates its session and team membership (and that the incident
+itself still exists), closing itself if either check fails. That check
+runs at most every 30 seconds — a removed member or a logged-out session
+can keep receiving live signals for up to that long, which is a
+deliberate, documented tradeoff against re-checking on every single
+event.
+
 **Follow-up actions.** A separate current-state table
 (`ActionItem`), not folded into the event log, because "what's the open
 follow-up list right now" is a different question than "what happened,
@@ -223,6 +313,15 @@ supports the real-time feature's `LISTEN`/`NOTIFY` locally. The server
 refuses to start in production without `LISTEN_DATABASE_URL` set, so it
 can't silently fall back to a pooler connection that can't actually hold
 `LISTEN` open.
+
+`CLIENT_ORIGINS` (see `server/.env.example`) is also production-only —
+it's the exact, comma-separated allowlist of browser origins allowed to
+make credentialed requests against the API (both for CORS and for the
+Origin check on mutating routes). The server refuses to start in
+production without it set, the same fail-closed treatment as
+`LISTEN_DATABASE_URL`, rather than falling back to anything permissive.
+Locally, the Vite dev server's origin is always trusted, so this stays
+unset in local dev.
 
 ### 3. Client
 
