@@ -68,11 +68,13 @@ browser window — all backed by a real hosted Postgres database. See
 
 ### Tests
 
-- Server: 81 tests (`cd server && npm test`) — covers auth, team scoping
+- Server: 86 tests (`cd server && npm test`) — covers auth, team scoping
   (session → 401, non-member → 403, other team's resource → 404), role
   claiming/releasing including a real concurrent-request test against
   Postgres, comment idempotency, follow-up CRUD and FK cascade behavior,
-  and the SSE broadcast path.
+  the SSE broadcast path including a forced-reconnect test, and
+  structured-logging checks that confirm nothing sensitive is ever
+  logged.
 - End-to-end: 14 Playwright tests (`cd e2e && npm test`) — covers
   optimistic UI + rollback, focus management, real-time propagation
   across two browser windows including reconnect/catch-up after a
